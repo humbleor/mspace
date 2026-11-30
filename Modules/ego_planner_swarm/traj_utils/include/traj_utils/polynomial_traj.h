@@ -55,7 +55,7 @@ public:
     return times;
   }
 
-  vector<vector<double>> getCoef(int axis)
+  vector<vector<double>> getCoef(int axis) const
   {
     switch (axis)
     {
@@ -71,6 +71,37 @@ public:
 
     vector<vector<double>> empty;
     return empty;
+  }
+
+  // Return the end of the consecutive level or changing-altitude segments at t.
+  bool getAltitudeRun(double t, double &altitude, double &end_time) const
+  {
+    end_time = 0.0;
+    bool started = false;
+    bool level = false;
+    for (size_t i = 0; i < times.size(); ++i)
+    {
+      const double next_time = end_time + times[i];
+      if (!started && t >= next_time && i + 1 < times.size())
+      {
+        end_time = next_time;
+        continue;
+      }
+
+      const auto &z = czs[i];
+      double variation = 0.0;
+      for (size_t j = 0; j + 1 < z.size(); ++j)
+        variation = variation * times[i] + std::abs(z[j]);
+      variation *= times[i];
+      const bool segment_level = variation <= 1e-6;
+      if (started && (level != segment_level || (level && std::abs(altitude - z.back()) > 1e-6)))
+        break;
+      altitude = z.back();
+      end_time = next_time;
+      level = segment_level;
+      started = true;
+    }
+    return level;
   }
 
   Eigen::Vector3d evaluate(double t)

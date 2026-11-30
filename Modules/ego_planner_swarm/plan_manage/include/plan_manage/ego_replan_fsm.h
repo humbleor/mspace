@@ -100,7 +100,8 @@ namespace ego_planner
     std::vector<Eigen::Vector3d> wps_;
     int current_wp_;
 
-    bool flag_escape_emergency_;
+    bool flag_escape_emergency_ = false;
+    bool executing_horizontal_ = false;
 
     /* ROS utils */
     ros::NodeHandle node_;
@@ -126,7 +127,7 @@ namespace ego_planner
 
     void readGivenWps();
     void planNextWaypoint(const Eigen::Vector3d next_wp);
-    void getLocalTarget();
+    bool getLocalTarget();
     bool checkAndFixTarget(Eigen::Vector3d &target);
     void generateWps();
     Eigen::Vector4d getColorByDroneId();

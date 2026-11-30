@@ -32,10 +32,135 @@ traj_utils::Bspline spline(int id, ros::Time time) {
   for (int i=0;i<4;++i) { geometry_msgs::Point p; p.x=i; p.y=id; p.z=1; m.pos_pts.push_back(p); }
   return m;
 }
+void testLevelAvoidance() {
+  ros::NodeHandle nh("~");
+  nh.setParam("grid_map/resolution", 0.1);
+  nh.setParam("grid_map/map_size_x", 12.0);
+  nh.setParam("grid_map/map_size_y", 6.0);
+  nh.setParam("grid_map/map_size_z", 4.0);
+  nh.setParam("grid_map/ground_height", 0.0);
+  nh.setParam("manager/max_vel", 0.6);
+  nh.setParam("manager/max_acc", 0.5);
+  nh.setParam("manager/control_points_distance", 0.4);
+  nh.setParam("manager/planning_horizon", 3.5);
+  nh.setParam("manager/use_distinctive_trajs", true);
+  nh.setParam("optimization/max_vel", 0.6);
+  nh.setParam("optimization/max_acc", 0.5);
+  nh.setParam("optimization/lambda_smooth", 1.0);
+  nh.setParam("optimization/lambda_collision", 0.5);
+  nh.setParam("optimization/lambda_feasibility", 0.1);
+  nh.setParam("optimization/lambda_fitness", 1.0);
+  nh.setParam("optimization/dist0", 0.5);
+  nh.setParam("optimization/swarm_clearance", 0.5);
+
+  ego_planner::EGOReplanFSM fsm;
+  fsm.visualization_.reset(new ego_planner::PlanningVisualization(nh));
+  fsm.planner_manager_.reset(new ego_planner::EGOPlannerManager);
+  auto &manager = *fsm.planner_manager_;
+  manager.initPlanModules(nh, fsm.visualization_);
+  manager.setDroneIdtoOpt();
+  fsm.bspline_pub_ = nh.advertise<traj_utils::Bspline>("spline", 1);
+  fsm.planning_horizen_ = 3.5;
+  fsm.level_grid_approach_ = false;
+  const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
+  const Eigen::Vector3d start(0, 0, 2.05), goal(3.8, 0, 2.05);
+  fsm.start_pt_ = start;
+  fsm.start_vel_ = fsm.start_acc_ = zero;
+  fsm.end_pt_ = goal;
+  const auto plan = [&] {
+    require(manager.planGlobalTraj(start, zero, zero, fsm.end_pt_, zero, zero), "mission setup failed");
+    fsm.have_new_target_ = true;
+    return fsm.callReboundReplan(true, false);
+  };
+  const auto markObstacle = [&](int half_width) {
+    for (int x = 13; x <= 18; ++x)
+      for (int y = -half_width; y < half_width; ++y)
+        for (int z = 19; z < 40; ++z)
+          manager.grid_map_->setOccupied({0.1 * x + 0.05, 0.1 * y + 0.05, 0.1 * z + 0.05});
+  };
+  markObstacle(5);
+  require(plan(), "same-height route failed despite an open side passage");
+  auto &local = manager.local_data_;
+  double max_lateral = 0.0;
+  for (double t = 0; t <= local.duration_; t += 0.01) {
+    const auto p = local.position_traj_.evaluateDeBoorT(t);
+    require(std::abs(p.z() - goal.z()) < 1e-6, "avoidance left the mission altitude");
+    require(manager.grid_map_->getInflateOccupancy(p) == 0, "lateral detour ran through inflated occupancy");
+    max_lateral = std::max(max_lateral, std::abs(p.y()));
+  }
+  require(max_lateral > 0.5, "planner did not go around the side of the obstacle");
+
+  markObstacle(30);
+  const int last_id = local.traj_id_;
+  require(!plan(), "blocked level route accepted a vertical escape");
+  require(local.traj_id_ == last_id, "failed level replan replaced the active trajectory");
+
+  manager.grid_map_->resetBuffer();
+  fsm.end_pt_ = Eigen::Vector3d(2.0, 0, 1.1);
+  require(plan(), "deliberate mission descent was rejected");
+  require(local.position_traj_.evaluateDeBoorT(local.duration_).z() < 1.2,
+          "deliberate mission descent was flattened");
+  const Eigen::Vector3d level_end(2.5, 0, goal.z()), descent_end(3.5, 0, 1.1);
+  fsm.end_pt_ = Eigen::Vector3d(5.0, 0, descent_end.z());
+  require(manager.planGlobalTrajWaypoints(start, zero, zero, {level_end, descent_end, fsm.end_pt_},
+                                         zero, zero), "mixed-height mission setup failed");
+  require(fsm.getLocalTarget() && (fsm.local_target_pt_ - level_end).norm() < 1e-6 &&
+          fsm.local_target_vel_.norm() < 1e-6, "level leg looked ahead into the descent");
+  fsm.start_pt_ = level_end;
+  require(!fsm.getLocalTarget() && (fsm.local_target_pt_ - descent_end).norm() < 1e-6,
+          "mission descent did not start after the level leg");
+  fsm.start_pt_ = descent_end;
+  require(fsm.getLocalTarget() && std::abs(fsm.local_target_pt_.z() - descent_end.z()) < 1e-6,
+          "second level leg did not inherit its own altitude");
+
+  Eigen::Vector3d drifted_start = start;
+  drifted_start.z() -= 0.03;
+  fsm.start_pt_ = drifted_start;
+  fsm.start_vel_.z() = 0.04;
+  fsm.end_pt_ = goal;
+  require(plan(), "could not restore the mission altitude after a small height error");
+  require(std::abs(local.position_traj_.evaluateDeBoorT(0).z() - drifted_start.z()) < 1e-6 &&
+          std::abs(local.velocity_traj_.evaluateDeBoorT(0).z() - fsm.start_vel_.z()) < 1e-6 &&
+          std::abs(local.position_traj_.evaluateDeBoorT(local.duration_).z() - goal.z()) < 1e-6,
+          "height correction broke continuity or changed the mission altitude");
+
+  fsm.start_pt_ = start;
+  fsm.start_vel_.setZero();
+  require(plan(), "straight level route setup failed");
+  markObstacle(30);
+  double first_hit = 0.0;
+  while (first_hit < local.duration_ &&
+         manager.grid_map_->getInflateOccupancy(local.position_traj_.evaluateDeBoorT(first_hit)) == 0)
+    first_hit += 0.01;
+  require(first_hit < local.duration_ && first_hit > 0.6, "test wall did not intersect the flying route");
+  const double stop_time = first_hit - 0.6;
+  fsm.odom_pos_ = local.position_traj_.evaluateDeBoorT(stop_time);
+  fsm.odom_vel_ = local.velocity_traj_.evaluateDeBoorT(stop_time);
+  fsm.exec_state_ = ego_planner::EGOReplanFSM::EXEC_TRAJ;
+  fsm.enable_fail_safe_ = true;
+  fsm.emergency_time_ = 1.0;
+  fsm.data_disp_pub_ = nh.advertise<traj_utils::DataDisp>("data_disp", 1);
+  ros::Time::setNow(local.start_time_ + ros::Duration(stop_time));
+  fsm.checkCollisionCallback(ros::TimerEvent());
+  require(fsm.exec_state_ == ego_planner::EGOReplanFSM::EMERGENCY_STOP,
+          "imminent collision on the level route did not enter emergency stop");
+  fsm.execFSMCallback(ros::TimerEvent());
+  require((local.position_traj_.evaluateDeBoorT(local.duration_) - fsm.odom_pos_).norm() < 1e-6 &&
+          manager.grid_map_->getInflateOccupancy(fsm.odom_pos_) == 0,
+          "emergency hold command was not kept at a point before the wall");
+  ros::Time::setNow(ros::Time());
+  std::cout << "Lateral detour, blocked route, mixed heights, altitude recovery and emergency hold passed"
+            << std::endl;
+}
+
 int main(int argc, char **argv) {
   ros::init(argc,argv,"bridge_chain_regression",ros::init_options::NoSigintHandler);
   ros::Time::init();
   try {
+    if (argc > 1 && std::string(argv[1]) == "--level-avoidance") {
+      testLevelAvoidance();
+      return 0;
+    }
     ego_planner::EGOReplanFSM fsm;
     fsm.planner_manager_.reset(new ego_planner::EGOPlannerManager);
     fsm.planner_manager_->pp_.drone_id=2;
@@ -178,13 +303,14 @@ int main(int argc, char **argv) {
     fsm.getLocalTarget();
     require((fsm.local_target_pt_-fsm.wps_.front()).norm()<1e-9,"local lookahead skipped the grid approach endpoint");
     require(fsm.local_target_vel_.norm()<1e-9,"grid approach endpoint did not request zero velocity");
-    fsm.level_grid_approach_=false; fsm.getLocalTarget();
-    require((fsm.local_target_pt_-fsm.wps_.front()).norm()>1.,"normal cruise lookahead was not restored");
     // Arrival must release the approach even if planning never entered EXEC_TRAJ.
     fsm.level_grid_approach_=true; fsm.exec_state_=ego_planner::EGOReplanFSM::GEN_NEW_TRAJ;
     fsm.odom_pos_=fsm.wps_.front(); fsm.odom_vel_.setZero();
     fsm.updateGridApproach();
     require(!fsm.level_grid_approach_ && fsm.wp_id_==1,"already-at-first-point approach did not release");
+    fsm.start_pt_=fsm.odom_pos_;
+    require(fsm.getLocalTarget() && (fsm.local_target_pt_-fsm.wps_.front()).norm()>1.,
+            "normal level cruise lookahead was not restored");
     fsm.level_grid_approach_=true; fsm.exec_state_=ego_planner::EGOReplanFSM::REPLAN_TRAJ;
     fsm.odom_pos_=fsm.wps_.front()+Eigen::Vector3d(.3,0,0); fsm.odom_vel_.setZero();
     fsm.updateGridApproach(); require(fsm.level_grid_approach_,"reference arrival was mistaken for physical arrival");

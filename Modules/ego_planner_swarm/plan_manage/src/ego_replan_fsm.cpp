@@ -2,6 +2,7 @@
 #include <plan_manage/ego_replan_fsm.h>
 #include <plan_manage/bridge_snapshot.h>
 #include <std_msgs/Int32MultiArray.h>
+#include <limits>
 #include <stdexcept>
 
 namespace ego_planner
@@ -463,22 +464,20 @@ namespace ego_planner
 
     // Visited map using relative coordinates to save space
     int dim = 2 * search_radius_idx + 1;
-    std::vector<bool> visited(dim * dim * dim, false);
+    std::vector<bool> visited(dim * dim, false);
 
     // Lambda to get flat index for relative position
     auto getVisitedIdx = [&](const Eigen::Vector3i& idx) {
         int x = idx(0) - center_idx(0) + search_radius_idx;
         int y = idx(1) - center_idx(1) + search_radius_idx;
-        int z = idx(2) - center_idx(2) + search_radius_idx;
-        return x * dim * dim + y * dim + z;
+        return x * dim + y;
     };
 
     // Lambda to check if index is within search box
     auto isValidIdx = [&](const Eigen::Vector3i& idx) {
         int x = idx(0) - center_idx(0);
         int y = idx(1) - center_idx(1);
-        int z = idx(2) - center_idx(2);
-        return abs(x) <= search_radius_idx && abs(y) <= search_radius_idx && abs(z) <= search_radius_idx;
+        return abs(x) <= search_radius_idx && abs(y) <= search_radius_idx;
     };
 
     // Mark center as visited
@@ -486,10 +485,8 @@ namespace ego_planner
         visited[getVisitedIdx(center_idx)] = true;
     }
 
-    // 6-connectivity neighbors
-    const int dx[6] = {1, -1, 0, 0, 0, 0};
-    const int dy[6] = {0, 0, 1, -1, 0, 0};
-    const int dz[6] = {0, 0, 0, 0, 1, -1};
+    // Keep the waypoint's commanded altitude when shifting it out of occupancy.
+    const Eigen::Vector3i neighbors[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
 
     int loop_limit = 10000; // Safety break
     int count = 0;
@@ -503,6 +500,7 @@ namespace ego_planner
              if (!planner_manager_->grid_map_->isKnownOccupied(curr_idx)) {
                  Eigen::Vector3d new_target;
                  planner_manager_->grid_map_->indexToPos(curr_idx, new_target);
+                 new_target.z() = target.z();
                  ROS_WARN("Relocated target to [%f, %f, %f]", new_target(0), new_target(1), new_target(2));
                  target = new_target;
                  return true;
@@ -510,8 +508,8 @@ namespace ego_planner
         }
 
         // Add neighbors
-        for (int i = 0; i < 6; ++i) {
-            Eigen::Vector3i next_idx = curr_idx + Eigen::Vector3i(dx[i], dy[i], dz[i]);
+        for (const auto &neighbor : neighbors) {
+            Eigen::Vector3i next_idx = curr_idx + neighbor;
             
             if (isValidIdx(next_idx)) {
                 int v_idx = getVisitedIdx(next_idx);
@@ -523,7 +521,7 @@ namespace ego_planner
         }
     }
 
-    ROS_ERROR("Target point is in obstacle and no free space found nearby!");
+    ROS_WARN("No free space near the waypoint at its requested altitude.");
     return false;
   }
 
@@ -602,38 +600,22 @@ namespace ego_planner
   void EGOReplanFSM::planNextWaypoint(const Eigen::Vector3d next_wp)
   {
     Eigen::Vector3d next_wp_check = next_wp;
-    bool found_valid = checkAndFixTarget(next_wp_check);
-
-    if (!found_valid)
+    if (checkAndFixTarget(next_wp_check))
     {
-      if (strict_waypoint_tracking_)
-      {
-        ROS_ERROR("Cannot execute waypoint %d; strict mission will not skip it.", wp_id_);
-        have_target_ = false;
-        changeFSMExecState(WAIT_TARGET, "WP_BLOCKED");
-        return;
-      }
-      ROS_ERROR("Skipping waypoint %d because no nearby free space was found.", wp_id_);
-      wp_id_++;
-      if (wp_id_ < waypoint_num_)
-      {
-        planNextWaypoint(wps_[wp_id_]);
-      }
-      else
-      {
-        ROS_WARN("No more waypoints available. Returning to WAIT_TARGET.");
-        changeFSMExecState(WAIT_TARGET, "FSM");
-      }
-      return;
-    } else {
       // Visualize the relocated target point (Color: Yellow)
       if (strict_waypoint_tracking_) wps_[wp_id_] = next_wp_check;
       visualization_->displayGoalPoint(next_wp_check, Eigen::Vector4d(1.0, 1.0, 0, 1), 0.3, 100 + wp_id_);
     }
 
-    bool success = false;
-    // planGlobalTraj(起始位置\速度\加速度,终点位置\速度\加速度)
-    success = planner_manager_->planGlobalTraj(odom_pos_, odom_vel_, Eigen::Vector3d::Zero(), next_wp_check, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
+    Eigen::Vector3d reference_start = odom_pos_, reference_velocity = odom_vel_;
+    if (target_type_ != MANUAL_TARGET && wp_id_ > 0 && wp_id_ < static_cast<int>(wps_.size()) &&
+        std::abs(wps_[wp_id_ - 1].z() - next_wp.z()) < 1e-6)
+    {
+      reference_start.z() = next_wp.z();
+      reference_velocity.z() = 0.0;
+    }
+    const bool success = planner_manager_->planGlobalTraj(reference_start, reference_velocity,
+        Eigen::Vector3d::Zero(), next_wp_check, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
 
     if (success)
     {
@@ -1009,12 +991,10 @@ namespace ego_planner
     else
       continously_called_times_ = 1;
 
-    static string state_str[8] = {"INIT", "WAIT_TARGET", "GEN_NEW_TRAJ", "REPLAN_TRAJ", "EXEC_TRAJ", "EMERGENCY_STOP", "SEQUENTIAL_START"};
-    int pre_s = int(exec_state_);
+    if (new_state == EMERGENCY_STOP && exec_state_ != EMERGENCY_STOP)
+      flag_escape_emergency_ = true;
     exec_state_ = new_state;
     bridge_goal_completed_ = false;
-    // COMMENT
-    // cout << "[" + pos_call + "]: from " + state_str[pre_s] + " to " + state_str[int(new_state)] << endl;
   }
 
   std::pair<int, EGOReplanFSM::FSM_EXEC_STATE> EGOReplanFSM::timesOfConsecutiveStateCalls()
@@ -1036,6 +1016,8 @@ namespace ego_planner
         (odom_pos_-wps_.front()).norm()<.2 && odom_vel_.norm()<.2)
     {
       level_grid_approach_ = false; wp_id_ = 1; have_new_target_ = true;
+      planner_manager_->global_data_.last_progress_time_ =
+          planner_manager_->global_data_.global_traj_.getTimes().front();
       changeFSMExecState(GEN_NEW_TRAJ, "GRID_CRUISE");
     }
     else if (level_grid_approach_ && have_odom_ && exec_state_==EXEC_TRAJ &&
@@ -1142,7 +1124,6 @@ namespace ego_planner
       if (success)
       {
         changeFSMExecState(EXEC_TRAJ, "FSM");
-        flag_escape_emergency_ = true;
         publishSwarmTrajs(false);
       }
       else
@@ -1162,7 +1143,11 @@ namespace ego_planner
       }
       else
       {
-        changeFSMExecState(REPLAN_TRAJ, "FSM");
+        const auto &local = planner_manager_->local_data_;
+        if (executing_horizontal_ && (ros::Time::now() - local.start_time_).toSec() >= local.duration_)
+          changeFSMExecState(EMERGENCY_STOP, "LEVEL_REPLAN");
+        else
+          changeFSMExecState(REPLAN_TRAJ, "FSM");
       }
 
       break;
@@ -1197,7 +1182,17 @@ namespace ego_planner
             std::vector<Eigen::Vector3d> remaining_wps;
             for (int i = wp_id_; i < (strict_waypoint_tracking_ ? wp_id_ + 1 : waypoint_num_); i++) remaining_wps.push_back(wps_[i]);
             
-            if (planner_manager_->planGlobalTrajWaypoints(odom_pos_, odom_vel_, Eigen::Vector3d::Zero(), remaining_wps, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()))
+            Eigen::Vector3d reference_start = odom_pos_, reference_velocity = odom_vel_;
+            const auto &global = planner_manager_->global_data_;
+            double altitude = 0.0, run_end = 0.0;
+            if (global.global_traj_.getAltitudeRun(global.last_progress_time_, altitude, run_end) &&
+                std::abs(old_wp.z() - altitude) < 1e-6)
+            {
+              reference_start.z() = old_wp.z();
+              reference_velocity.z() = 0.0;
+            }
+            if (planner_manager_->planGlobalTrajWaypoints(reference_start, reference_velocity,
+                Eigen::Vector3d::Zero(), remaining_wps, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()))
             {
               end_pt_ = strict_waypoint_tracking_ ? wps_[wp_id_] : wps_.back();
               constexpr double step_size_t = 0.1;
@@ -1254,6 +1249,11 @@ namespace ego_planner
       {
         if (t_cur > info->duration_ - 1e-2)
         {
+          if (executing_horizontal_ && (end_pt_ - odom_pos_).norm() >= no_replan_thresh_)
+          {
+            changeFSMExecState(REPLAN_TRAJ, "LEVEL_GOAL_TRACK");
+            break;
+          }
           have_target_ = false;
           have_trigger_ = false;
 
@@ -1336,6 +1336,9 @@ namespace ego_planner
     ros::Time time_now = ros::Time::now();
     double t_cur = (time_now - info->start_time_).toSec();
 
+    if (executing_horizontal_ && t_cur >= info->duration_)
+      return planFromGlobalTraj(trial_times);
+
     //cout << "info->velocity_traj_=" << info->velocity_traj_.get_control_points() << endl;
 
     // 将start_pt改为当前位置?
@@ -1394,6 +1397,8 @@ namespace ego_planner
       }
     }
 
+    if (exec_state_ == EMERGENCY_STOP) return;
+
     /* ---------- snapshot swarm trajectories under lock ---------- */
     SwarmTrajData swarm_trajs_snapshot;
     {
@@ -1410,8 +1415,8 @@ namespace ego_planner
     double t_2_3 = info->duration_ * 2 / 3;
     for (double t = t_cur; t < info->duration_; t += time_step)
     {
-      if (t_cur < t_2_3 && t >= t_2_3) // If t_cur < t_2_3, only the first 2/3 partition of the trajectory is considered valid and will get checked.
-        break;
+      if (!executing_horizontal_ && t_cur < t_2_3 && t >= t_2_3)
+        break; // Legacy 3D candidates are only checked over their planning horizon.
 
       bool occ = false;
       occ |= map->getInflateOccupancy(info->position_traj_.evaluateDeBoorT(t));
@@ -1444,7 +1449,12 @@ namespace ego_planner
 
       if (occ)
       {
-
+        if (executing_horizontal_ && t - t_cur < emergency_time_)
+        {
+          // Do not spend the remaining stop window on lateral replanning.
+          changeFSMExecState(EMERGENCY_STOP, "LEVEL_SAFETY");
+          return;
+        }
         if (planFromCurrentTraj()) // Make a chance
         {
           changeFSMExecState(EXEC_TRAJ, "SAFETY");
@@ -1473,11 +1483,15 @@ namespace ego_planner
   bool EGOReplanFSM::callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj)
   {
     // 根据planning_horizen_来确定局部目标点 local_target_pt_,local_target_vel_
-    getLocalTarget();
+    auto &progress = planner_manager_->global_data_.last_progress_time_;
+    const double previous_progress = progress;
+    const bool horizontal = getLocalTarget();
 
-    //
-    bool plan_and_refine_success =
-        planner_manager_->reboundReplan(start_pt_, start_vel_, start_acc_, local_target_pt_, local_target_vel_, (have_new_target_ || flag_use_poly_init), flag_randomPolyTraj);
+    const bool use_poly_init = have_new_target_ || flag_use_poly_init || horizontal != executing_horizontal_;
+    const bool plan_and_refine_success = planner_manager_->reboundReplan(
+        start_pt_, start_vel_, start_acc_, local_target_pt_, local_target_vel_,
+        use_poly_init, flag_randomPolyTraj, horizontal);
+    if (!plan_and_refine_success) progress = previous_progress;
     have_new_target_ = false;
 
     // comment
@@ -1485,7 +1499,7 @@ namespace ego_planner
 
     if (plan_and_refine_success)
     {
-
+      executing_horizontal_ = horizontal;
       auto info = &planner_manager_->local_data_;
 
       traj_utils::Bspline bspline;
@@ -1702,6 +1716,7 @@ namespace ego_planner
   {
 
     planner_manager_->EmergencyStop(stop_pos);
+    executing_horizontal_ = false;
 
     auto info = &planner_manager_->local_data_;
 
@@ -1734,66 +1749,64 @@ namespace ego_planner
     return true;
   }
 
-  void EGOReplanFSM::getLocalTarget()
+  bool EGOReplanFSM::getLocalTarget()
   {
+    auto &global = planner_manager_->global_data_;
+    auto &reference = global.global_traj_;
+    double altitude = 0.0, run_end = 0.0;
     if (level_grid_approach_)
     {
-      local_target_pt_ = wps_.front(); local_target_vel_.setZero();
-      return; // The normal lookahead must not skip the stopped approach endpoint.
+      local_target_pt_ = wps_.front();
+      local_target_vel_.setZero();
+      return reference.getAltitudeRun(0.0, altitude, run_end);
     }
-    double t;
 
-    double t_step = planning_horizen_ / 20 / planner_manager_->pp_.max_vel_;
-    double dist_min = 9999, dist_min_t = 0.0;
-    for (t = planner_manager_->global_data_.last_progress_time_; t < planner_manager_->global_data_.global_duration_; t += t_step)
+    const double duration = global.global_duration_;
+    const double step = planning_horizen_ / (20 * planner_manager_->pp_.max_vel_);
+    double progress = global.last_progress_time_;
+    bool horizontal = reference.getAltitudeRun(progress, altitude, run_end);
+    if (run_end < duration && (global.getPosition(run_end) - start_pt_).norm() < 0.2)
     {
-      Eigen::Vector3d pos_t = planner_manager_->global_data_.getPosition(t);
-      double dist = (pos_t - start_pt_).norm();
-
-      if (t < planner_manager_->global_data_.last_progress_time_ + 1e-5 && dist > planning_horizen_)
-      {
-        // Important conor case!
-        for (; t < planner_manager_->global_data_.global_duration_; t += t_step)
-        {
-          Eigen::Vector3d pos_t_temp = planner_manager_->global_data_.getPosition(t);
-          double dist_temp = (pos_t_temp - start_pt_).norm();
-          if (dist_temp < planning_horizen_)
-          {
-            pos_t = pos_t_temp;
-            dist = (pos_t - start_pt_).norm();
-            cout << "Escape conor case \"getLocalTarget\"" << endl;
-            break;
-          }
-        }
-      }
-
-      if (dist < dist_min)
-      {
-        dist_min = dist;
-        dist_min_t = t;
-      }
-
-      if (dist >= planning_horizen_)
-      {
-        local_target_pt_ = pos_t;
-        planner_manager_->global_data_.last_progress_time_ = dist_min_t;
-        break;
-      }
+      // Avoid starting the next altitude run before reaching the shared waypoint.
+      progress = run_end;
+      horizontal = reference.getAltitudeRun(progress, altitude, run_end);
     }
-    if (t > planner_manager_->global_data_.global_duration_) // Last global point
+
+    const double limit = run_end;
+    double closest = progress, min_distance = std::numeric_limits<double>::infinity();
+    double t = progress;
+    for (; t < limit; t = std::min(t + step, limit))
     {
-      local_target_pt_ = end_pt_;
-      planner_manager_->global_data_.last_progress_time_ = planner_manager_->global_data_.global_duration_;
+      const double distance = (global.getPosition(t) - start_pt_).norm();
+      if (distance < min_distance)
+      {
+        closest = t;
+        min_distance = distance;
+      }
+      // When far from the reference, look for where the route re-enters the horizon.
+      if (distance >= planning_horizen_ && min_distance < planning_horizen_) break;
     }
-
-    if ((end_pt_ - local_target_pt_).norm() < (planner_manager_->pp_.max_vel_ * planner_manager_->pp_.max_vel_) / (2 * planner_manager_->pp_.max_acc_))
-    {
-      local_target_vel_ = Eigen::Vector3d::Zero();
-    }
+    global.last_progress_time_ = closest;
+    local_target_pt_ = t >= duration ? end_pt_ : global.getPosition(t);
+    const auto &params = planner_manager_->pp_;
+    const Eigen::Vector3d run_goal = limit >= duration ? end_pt_ : global.getPosition(limit);
+    if ((run_goal - local_target_pt_).norm() < params.max_vel_ * params.max_vel_ / (2 * params.max_acc_))
+      local_target_vel_.setZero();
     else
+      local_target_vel_ = global.getVelocity(t);
+
+    if (horizontal)
     {
-      local_target_vel_ = planner_manager_->global_data_.getVelocity(t);
+      local_target_pt_.z() = altitude;
+      local_target_vel_.z() = 0.0;
+      if (t < limit && planner_manager_->grid_map_ &&
+          planner_manager_->grid_map_->getInflateOccupancy(local_target_pt_) != 0)
+      {
+        // An occupied lookahead point can still have a free lateral waypoint nearby.
+        if (checkAndFixTarget(local_target_pt_)) local_target_vel_.setZero();
+      }
     }
+    return horizontal;
   }
 
 } // namespace ego_planner

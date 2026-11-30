@@ -430,6 +430,26 @@ namespace ego_planner
     return control_pts_buf;
   } // namespace ego_planner
 
+  bool BsplineOptimizer::searchObstacleDetour(Eigen::Vector3d start, Eigen::Vector3d end)
+  {
+    if (horizontal_planning_) end.z() = local_target_pt_.z();
+    return a_star_->AstarSearch(0.1, start, end, horizontal_planning_);
+  }
+
+  bool BsplineOptimizer::horizontalTrajectoryClear(UniformBspline &traj) const
+  {
+    const auto velocity_points = traj.getDerivative().getControlPoint();
+    if (!velocity_points.allFinite()) return false;
+    const double speed_bound = velocity_points.colwise().norm().maxCoeff();
+    const double duration = traj.getTimeSum();
+    const int samples = std::max(1, static_cast<int>(std::ceil(
+        4.0 * duration * speed_bound / grid_map_->getResolution())));
+    for (int i = 0; i <= samples; ++i)
+      if (grid_map_->getInflateOccupancy(traj.evaluateDeBoorT(duration * i / samples)))
+        return false;
+    return true;
+  }
+
   /* This function is very similar to check_collision_and_rebound(). 
    * It was written separately, just because I did it once and it has been running stably since March 2020.
    * But I will merge then someday.*/
@@ -438,6 +458,7 @@ namespace ego_planner
 
     if (flag_first_init)
     {
+      horizontal_search_failed_ = false;
       cps_.clearance = dist0_;
       cps_.resize(init_points.cols());
       cps_.points = init_points;
@@ -451,7 +472,8 @@ namespace ego_planner
     int same_occ_state_times = ENOUGH_INTERVAL + 1;
     bool occ, last_occ = false;
     bool flag_got_start = false, flag_got_end = false, flag_got_end_maybe = false;
-    int i_end = (int)init_points.cols() - order_ - ((int)init_points.cols() - 2 * order_) / 3; // only check closed 2/3 points.
+    int i_end = static_cast<int>(init_points.cols()) - order_;
+    if (!horizontal_planning_) i_end -= (i_end - order_) / 3;
     for (int i = order_; i <= i_end; ++i)
     {
       //cout << " *" << i-1 << "*" ;
@@ -519,13 +541,17 @@ namespace ego_planner
     {
       //cout << "in=" << in.transpose() << " out=" << out.transpose() << endl;
       Eigen::Vector3d in(init_points.col(segment_ids[i].first)), out(init_points.col(segment_ids[i].second));
-      if (a_star_->AstarSearch(/*(in-out).norm()/10+0.05*/ 0.1, in, out))
+      if (searchObstacleDetour(in, out))
       {
         a_star_pathes.push_back(a_star_->getPath());
       }
       else
       {
-        ROS_ERROR("a star error, force return!");
+        if (flag_first_init) horizontal_search_failed_ = horizontal_planning_;
+        if (horizontal_planning_)
+          ROS_WARN_THROTTLE(1.0, "No lateral detour found at the mission altitude.");
+        else
+          ROS_ERROR("a star error, force return!");
         vector<std::pair<int, int>> blank_ret;
         return blank_ret;
       }
@@ -630,6 +656,7 @@ namespace ego_planner
           else
             ++Astar_id;
 
+          if (Astar_id < 0 || Astar_id >= static_cast<int>(a_star_pathes[i].size())) break;
           val = (a_star_pathes[i][Astar_id] - init_points.col(j)).dot(ctrl_pts_law);
 
           if (val * last_val <= 0 && (abs(val) > 0 || abs(last_val) > 0)) // val = last_val = 0.0 is not allowed
@@ -1206,7 +1233,7 @@ namespace ego_planner
     int in_id, out_id;
     vector<std::pair<int, int>> segment_ids;
     bool flag_new_obs_valid = false;
-    int i_end = end_idx - (end_idx - order_) / 3;
+    int i_end = horizontal_planning_ ? end_idx : end_idx - (end_idx - order_) / 3;
     for (int i = order_ - 1; i <= i_end; ++i)
     {
 
@@ -1277,12 +1304,17 @@ namespace ego_planner
       {
         /*** a star search ***/
         Eigen::Vector3d in(cps_.points.col(segment_ids[i].first)), out(cps_.points.col(segment_ids[i].second));
-        if (a_star_->AstarSearch(/*(in-out).norm()/10+0.05*/ 0.1, in, out))
+        if (searchObstacleDetour(in, out))
         {
           a_star_pathes.push_back(a_star_->getPath());
         }
         else
         {
+          if (horizontal_planning_)
+          {
+            force_stop_type_ = STOP_FOR_ERROR;
+            return false;
+          }
           ROS_ERROR("a star error");
           segment_ids.erase(segment_ids.begin() + i);
           i--;
@@ -1322,6 +1354,7 @@ namespace ego_planner
             else
               ++Astar_id;
 
+            if (Astar_id < 0 || Astar_id >= static_cast<int>(a_star_pathes[i].size())) break;
             val = (a_star_pathes[i][Astar_id] - cps_.points.col(j)).dot(ctrl_pts_law);
 
             // cout << val << endl;
@@ -1434,11 +1467,13 @@ namespace ego_planner
 
   bool BsplineOptimizer::rebound_optimize(double &final_cost)
   {
+    if (horizontal_search_failed_) return false;
     iter_num_ = 0;
     int start_id = order_;
     // int end_id = this->cps_.size - order_; //Fixed end
     int end_id = this->cps_.size; // Free end
-    variable_num_ = 3 * (end_id - start_id);
+    const int axes = horizontal_planning_ ? 2 : 3;
+    variable_num_ = axes * (end_id - start_id);
 
     ros::Time t0 = ros::Time::now(), t1, t2;
     int restart_nums = 0, rebound_times = 0;
@@ -1457,7 +1492,8 @@ namespace ego_planner
       success = false;
 
       double q[variable_num_];
-      memcpy(q, cps_.points.data() + 3 * start_id, variable_num_ * sizeof(q[0]));
+      Eigen::Map<Eigen::MatrixXd>(q, axes, end_id - start_id) =
+        cps_.points.block(0, start_id, axes, end_id - start_id);
 
       lbfgs::lbfgs_parameter_t lbfgs_params;
       lbfgs::lbfgs_load_default_parameters(&lbfgs_params);
@@ -1568,6 +1604,8 @@ namespace ego_planner
           flag_occ = true;
 #endif
 
+        if (horizontal_planning_ && !flag_occ) flag_occ = !horizontalTrajectoryClear(traj);
+
         if (!flag_occ)
         {
           printf("\033[32miter(+1)=%d,time(ms)=%5.3f,total_t(ms)=%5.3f,cost=%5.3f\n\033[0m", iter_num_, time_ms, total_time_ms, final_cost);
@@ -1606,12 +1644,14 @@ namespace ego_planner
     iter_num_ = 0;
     int start_id = order_;
     int end_id = this->cps_.points.cols() - order_;
-    variable_num_ = 3 * (end_id - start_id);
+    const int axes = horizontal_planning_ ? 2 : 3;
+    variable_num_ = axes * (end_id - start_id);
 
     double q[variable_num_];
     double final_cost;
 
-    memcpy(q, cps_.points.data() + 3 * start_id, variable_num_ * sizeof(q[0]));
+    Eigen::Map<Eigen::MatrixXd>(q, axes, end_id - start_id) =
+        cps_.points.block(0, start_id, axes, end_id - start_id);
 
     double origin_lambda4 = lambda4_;
     bool flag_safe = true;
@@ -1658,6 +1698,7 @@ namespace ego_planner
         }
       }
 
+      if (horizontal_planning_ && flag_safe) flag_safe = horizontalTrajectoryClear(traj);
       if (!flag_safe)
         lambda4_ *= 2;
 
@@ -1678,7 +1719,9 @@ namespace ego_planner
     // cout << "n=" << n << endl;
     // cout << "sizeof(x[0])=" << sizeof(x[0]) << endl;
 
-    memcpy(cps_.points.data() + 3 * order_, x, n * sizeof(x[0]));
+    const int axes = horizontal_planning_ ? 2 : 3;
+    cps_.points.block(0, order_, axes, n / axes) =
+        Eigen::Map<const Eigen::MatrixXd>(x, axes, n / axes);
 
     /* ---------- evaluate cost and gradient ---------- */
     double f_smoothness, f_distance, f_feasibility /*, f_mov_objs*/, f_swarm, f_terminal;
@@ -1703,13 +1746,16 @@ namespace ego_planner
 
     Eigen::MatrixXd grad_3D = lambda1_ * g_smoothness + new_lambda2_ * g_distance + lambda3_ * g_feasibility + new_lambda2_ * g_swarm + lambda2_ * g_terminal;
     //Eigen::MatrixXd grad_3D = lambda1_ * g_smoothness + new_lambda2_ * g_distance + lambda3_ * g_feasibility + new_lambda2_ * g_mov_objs;
-    memcpy(grad, grad_3D.data() + 3 * order_, n * sizeof(grad[0]));
+    Eigen::Map<Eigen::MatrixXd>(grad, axes, n / axes) =
+        grad_3D.block(0, order_, axes, n / axes);
   }
 
   void BsplineOptimizer::combineCostRefine(const double *x, double *grad, double &f_combine, const int n)
   {
 
-    memcpy(cps_.points.data() + 3 * order_, x, n * sizeof(x[0]));
+    const int axes = horizontal_planning_ ? 2 : 3;
+    cps_.points.block(0, order_, axes, n / axes) =
+        Eigen::Map<const Eigen::MatrixXd>(x, axes, n / axes);
 
     /* ---------- evaluate cost and gradient ---------- */
     double f_smoothness, f_fitness, f_feasibility, f_swarm;
@@ -1731,7 +1777,8 @@ namespace ego_planner
     // printf("origin %f %f %f %f\n", f_smoothness, f_fitness, f_feasibility, f_combine);
 
     Eigen::MatrixXd grad_3D = lambda1_ * g_smoothness + lambda4_ * g_fitness + lambda3_ * g_feasibility + new_lambda2_ * g_swarm;
-    memcpy(grad, grad_3D.data() + 3 * order_, n * sizeof(grad[0]));
+    Eigen::Map<Eigen::MatrixXd>(grad, axes, n / axes) =
+        grad_3D.block(0, order_, axes, n / axes);
   }
 
 } // namespace ego_planner

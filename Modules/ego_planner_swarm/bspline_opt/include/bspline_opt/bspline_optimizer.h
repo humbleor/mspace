@@ -104,6 +104,7 @@ namespace ego_planner
     void setSwarmTrajs(SwarmTrajData *swarm_trajs_ptr);
     void setSwarmTrajsSnapshot(const SwarmTrajData &snapshot);
     void setDroneId(const int drone_id);
+    void setHorizontalPlanning(bool enabled) { horizontal_planning_ = enabled; }
 
     // optional inputs
     void setGuidePath(const vector<Eigen::Vector3d> &guide_pt);
@@ -167,6 +168,8 @@ namespace ego_planner
     double dist0_, swarm_clearance_; // safe distance
     double max_vel_, max_acc_;       // dynamic limits
 
+    bool horizontal_planning_ = false;
+    bool horizontal_search_failed_ = false;
     int variable_num_;              // optimization variables
     int iter_num_;                  // iteration of the solver
     Eigen::VectorXd best_variable_; //
@@ -199,6 +202,8 @@ namespace ego_planner
     static double costFunctionRebound(void *func_data, const double *x, double *grad, const int n);
     static double costFunctionRefine(void *func_data, const double *x, double *grad, const int n);
 
+    bool searchObstacleDetour(Eigen::Vector3d start, Eigen::Vector3d end);
+    bool horizontalTrajectoryClear(UniformBspline &traj) const;
     bool rebound_optimize(double &final_cost);
     bool refine_optimize();
     void combineCostRebound(const double *x, double *grad, double &f_combine, const int n);

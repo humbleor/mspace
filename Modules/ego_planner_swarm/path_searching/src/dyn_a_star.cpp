@@ -95,6 +95,8 @@ bool AStar::ConvertToIndexAndAdjustStartEndPoints(Vector3d start_pt, Vector3d en
 
     if (checkOccupancy(Index2Coord(start_idx)))
     {
+        if ((start_pt - end_pt).squaredNorm() < 1e-12)
+            return false;
         //ROS_WARN("Start point is insdide an obstacle.");
         do
         {
@@ -118,8 +120,10 @@ bool AStar::ConvertToIndexAndAdjustStartEndPoints(Vector3d start_pt, Vector3d en
     return true;
 }
 
-bool AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_pt)
+bool AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_pt, bool horizontal)
 {
+    const int z_step = horizontal ? 0 : 1;
+    if (horizontal) start_pt.z() = end_pt.z();
     ros::Time time_1 = ros::Time::now();
     ++rounds_;
 
@@ -181,7 +185,7 @@ bool AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_
 
         for (int dx = -1; dx <= 1; dx++)
             for (int dy = -1; dy <= 1; dy++)
-                for (int dz = -1; dz <= 1; dz++)
+                for (int dz = -z_step; dz <= z_step; dz++)
                 {
                     if (dx == 0 && dy == 0 && dz == 0)
                         continue;
@@ -206,13 +210,18 @@ bool AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_
                         continue; //in closed set.
                     }
 
-                    neighborPtr->rounds = rounds_;
-
                     if (checkOccupancy(Index2Coord(neighborPtr->index)))
                     {
                         continue;
                     }
 
+                    // Do not cut diagonally between inflated cells in the search plane.
+                    if (horizontal && dx != 0 && dy != 0 &&
+                        (checkOccupancy(Index2Coord(current->index + Vector3i(dx, 0, 0))) ||
+                         checkOccupancy(Index2Coord(current->index + Vector3i(0, dy, 0)))))
+                        continue;
+
+                    neighborPtr->rounds = rounds_;
                     double static_cost = sqrt(dx * dx + dy * dy + dz * dz);
                     tentative_gScore = current->gScore + static_cost;
 

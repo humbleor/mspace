@@ -3,6 +3,7 @@
 #include <thread>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include "visualization_msgs/Marker.h" // zx-todo
 
 namespace ego_planner
@@ -53,11 +54,27 @@ namespace ego_planner
 
   // !SECTION
 
+  namespace
+  {
+    void setLevelAltitude(Eigen::MatrixXd &points, double interval, double altitude,
+                          double start_z, double start_vz, double start_az)
+    {
+      // The first three cubic controls retain the incoming Z position, velocity and acceleration.
+      const double dv = start_vz * interval;
+      const double da = start_az * interval * interval;
+      points.row(2).setConstant(altitude);
+      points(2, 0) = start_z - dv + da / 3.0;
+      points(2, 1) = start_z - da / 6.0;
+      points(2, 2) = start_z + dv + da / 3.0;
+    }
+  }
+
   // SECTION rebond replanning
 
   bool EGOPlannerManager::reboundReplan(Eigen::Vector3d start_pt, Eigen::Vector3d start_vel,
                                         Eigen::Vector3d start_acc, Eigen::Vector3d local_target_pt,
-                                        Eigen::Vector3d local_target_vel, bool flag_polyInit, bool flag_randomPolyTraj)
+                                        Eigen::Vector3d local_target_vel, bool flag_polyInit, bool flag_randomPolyTraj,
+                                        bool horizontal)
   {
     static int count = 0;
     printf("\033[47;30m\n[uav %d replan %d]==============================================\033[0m\n", pp_.drone_id, count++);
@@ -73,6 +90,7 @@ namespace ego_planner
     }
 
     bspline_optimizer_->setLocalTargetPt(local_target_pt);
+    bspline_optimizer_->setHorizontalPlanning(horizontal);
 
     ros::Time t_start = ros::Time::now();
     ros::Duration t_init, t_opt, t_refine;
@@ -98,17 +116,21 @@ namespace ego_planner
         double dist = (start_pt - local_target_pt).norm();
         double time = pow(pp_.max_vel_, 2) / pp_.max_acc_ > dist ? sqrt(dist / pp_.max_acc_) : (dist - pow(pp_.max_vel_, 2) / pp_.max_acc_) / pp_.max_vel_ + 2 * pp_.max_vel_ / pp_.max_acc_;
 
-        if (!flag_randomPolyTraj)
+        if (!flag_randomPolyTraj || (start_pt - local_target_pt).head<2>().squaredNorm() < 1e-12)
         {
           gl_traj = PolynomialTraj::one_segment_traj_gen(start_pt, start_vel, start_acc, local_target_pt, local_target_vel, Eigen::Vector3d::Zero(), time);
         }
         else
         {
           Eigen::Vector3d horizen_dir = ((start_pt - local_target_pt).cross(Eigen::Vector3d(0, 0, 1))).normalized();
-          Eigen::Vector3d vertical_dir = ((start_pt - local_target_pt).cross(horizen_dir)).normalized();
+          const double offset = dist * (-0.978 / (continous_failures_count_ + 0.989) + 0.989);
           Eigen::Vector3d random_inserted_pt = (start_pt + local_target_pt) / 2 +
-                                               (((double)rand()) / RAND_MAX - 0.5) * (start_pt - local_target_pt).norm() * horizen_dir * 0.8 * (-0.978 / (continous_failures_count_ + 0.989) + 0.989) +
-                                               (((double)rand()) / RAND_MAX - 0.5) * (start_pt - local_target_pt).norm() * vertical_dir * 0.4 * (-0.978 / (continous_failures_count_ + 0.989) + 0.989);
+              (static_cast<double>(rand()) / RAND_MAX - 0.5) * offset * horizen_dir * 0.8;
+          if (!horizontal)
+          {
+            const Eigen::Vector3d vertical_dir = (start_pt - local_target_pt).cross(horizen_dir).normalized();
+            random_inserted_pt += (static_cast<double>(rand()) / RAND_MAX - 0.5) * offset * vertical_dir * 0.4;
+          }
           Eigen::MatrixXd pos(3, 3);
           pos.col(0) = start_pt;
           pos.col(1) = random_inserted_pt;
@@ -225,7 +247,16 @@ namespace ego_planner
     } while (flag_regenerate);
 
     Eigen::MatrixXd ctrl_pts, ctrl_pts_temp;
+    if (horizontal)
+    {
+      start_end_derivatives[0].z() = start_vel.z();
+      start_end_derivatives[1].z() = 0.0;
+      start_end_derivatives[2].z() = start_acc.z();
+      start_end_derivatives[3].z() = 0.0;
+    }
     UniformBspline::parameterizeToBspline(ts, point_set, start_end_derivatives, ctrl_pts);
+    if (horizontal)
+      setLevelAltitude(ctrl_pts, ts, local_target_pt.z(), start_pt.z(), start_vel.z(), start_acc.z());
 
     vector<std::pair<int, int>> segments;
     segments = bspline_optimizer_->initControlPoints(ctrl_pts, true);
@@ -249,7 +280,7 @@ namespace ego_planner
       cout << "\033[1;33m"
            << "multi-trajs=" << trajs.size() << "\033[1;0m" << endl;
 
-      double final_cost, min_cost = 999999.0;
+      double final_cost, min_cost = std::numeric_limits<double>::infinity();
       for (int i = trajs.size() - 1; i >= 0; i--)
       {
         if (bspline_optimizer_->BsplineOptimizeTrajRebound(ctrl_pts_temp, final_cost, trajs[i], ts))
@@ -311,7 +342,8 @@ namespace ego_planner
       cout << "Need to reallocate time." << endl;
 
       Eigen::MatrixXd optimal_control_points;
-      flag_step_2_success = refineTrajAlgo(pos, start_end_derivatives, ratio, ts, optimal_control_points);
+      flag_step_2_success = refineTrajAlgo(pos, start_end_derivatives, ratio, ts, optimal_control_points,
+                                          horizontal, local_target_pt.z());
       if (flag_step_2_success)
         pos = UniformBspline(optimal_control_points, 3, ts);
     }
@@ -391,16 +423,24 @@ namespace ego_planner
         return std::abs(p.z()-waypoints.front().z()) < 1e-6;
       });
     const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
-    const Eigen::Vector3d initial_vel = split ? zero : start_vel;
-    const Eigen::Vector3d initial_acc = split ? zero : start_acc;
+    Eigen::Vector3d initial_vel = split ? zero : start_vel;
+    Eigen::Vector3d initial_acc = split ? zero : start_acc;
+    if (!split && std::all_of(waypoints.begin(), waypoints.end(), [&](const Eigen::Vector3d &p) {
+          return std::abs(p.z() - start_pos.z()) < 1e-6;
+        }))
+    {
+      initial_vel.z() = 0.0;
+      initial_acc.z() = 0.0;
+    }
 
     vector<Eigen::Vector3d> points;
-    if (!split) points.push_back(start_pos);
+    if (!split && (start_pos - waypoints.front()).squaredNorm() > 1e-12)
+      points.push_back(start_pos);
 
-    for (size_t wp_i = 0; wp_i < waypoints.size(); wp_i++)
-    {
-      points.push_back(waypoints[wp_i]);
-    }
+    for (const auto &waypoint : waypoints)
+      if (points.empty() || (points.back() - waypoint).squaredNorm() > 1e-12)
+        points.push_back(waypoint);
+    if (points.size() < 2) return false;
 
     double total_len = 0;
     if (!split) total_len += (start_pos - waypoints[0]).norm();
@@ -461,6 +501,34 @@ namespace ego_planner
     else
       return false;
 
+    if (!split)
+    {
+      // A coupled minimum-snap fit can bend a same-height leg in Z when an
+      // adjacent leg climbs or descends. Keep XY and join the Z legs at rest.
+      bool has_level = false, has_altitude_change = false;
+      for (int i = 0; i + 1 < pt_num; ++i)
+      {
+        const bool level = std::abs(pos(2, i + 1) - pos(2, i)) < 1e-6;
+        has_level |= level;
+        has_altitude_change |= !level;
+      }
+      if (has_level && has_altitude_change)
+      {
+        PolynomialTraj joined;
+        const auto x = gl_traj.getCoef(0), y = gl_traj.getCoef(1);
+        for (int i = 0; i + 1 < pt_num; ++i)
+        {
+          const bool level = std::abs(pos(2, i + 1) - pos(2, i)) < 1e-6;
+          const auto z_segment = PolynomialTraj::one_segment_traj_gen(
+              pos.col(i), i == 0 && !level ? initial_vel : zero, i == 0 && !level ? initial_acc : zero,
+              pos.col(i + 1), i == pt_num - 2 && !level ? end_vel : zero,
+              i == pt_num - 2 && !level ? end_acc : zero, time(i));
+          joined.addSegment(x[i], y[i], z_segment.getCoef(2).front(), time(i));
+        }
+        gl_traj = joined;
+      }
+    }
+
     if (split)
     {
       // Stop at the first grid point so climb derivatives cannot bend the level cruise.
@@ -483,8 +551,9 @@ namespace ego_planner
                                          const Eigen::Vector3d &end_pos, const Eigen::Vector3d &end_vel, const Eigen::Vector3d &end_acc)
   {
 
-    // generate global reference trajectory
+    if ((end_pos - start_pos).squaredNorm() <= 1e-12) return false;
 
+    // generate global reference trajectory
     vector<Eigen::Vector3d> points;
     points.push_back(start_pos);
     points.push_back(end_pos);
@@ -529,11 +598,18 @@ namespace ego_planner
     time(0) *= 2.0;
     time(time.rows() - 1) *= 2.0;
 
+    const bool level = std::abs(start_pos.z() - end_pos.z()) < 1e-6;
+    Eigen::Vector3d reference_vel = start_vel, reference_acc = start_acc;
+    if (level)
+    {
+      reference_vel.z() = 0.0;
+      reference_acc.z() = 0.0;
+    }
     PolynomialTraj gl_traj;
     if (pos.cols() >= 3)
-      gl_traj = PolynomialTraj::minSnapTraj(pos, start_vel, end_vel, start_acc, end_acc, time);
+      gl_traj = PolynomialTraj::minSnapTraj(pos, reference_vel, end_vel, reference_acc, end_acc, time);
     else if (pos.cols() == 2)
-      gl_traj = PolynomialTraj::one_segment_traj_gen(start_pos, start_vel, start_acc, end_pos, end_vel, end_acc, time(0));
+      gl_traj = PolynomialTraj::one_segment_traj_gen(start_pos, reference_vel, reference_acc, end_pos, end_vel, end_acc, time(0));
     else
       return false;
 
@@ -543,14 +619,18 @@ namespace ego_planner
     return true;
   }
 
-  bool EGOPlannerManager::refineTrajAlgo(UniformBspline &traj, vector<Eigen::Vector3d> &start_end_derivative, double ratio, double &ts, Eigen::MatrixXd &optimal_control_points)
+  bool EGOPlannerManager::refineTrajAlgo(UniformBspline &traj, vector<Eigen::Vector3d> &start_end_derivative, double ratio, double &ts,
+                                         Eigen::MatrixXd &optimal_control_points, bool horizontal, double altitude)
   {
     double t_inc;
+    const double start_z = traj.evaluateDeBoorT(0.0).z();
 
     Eigen::MatrixXd ctrl_pts; // = traj.getControlPoint()
 
     // std::cout << "ratio: " << ratio << std::endl;
     reparamBspline(traj, start_end_derivative, ratio, ctrl_pts, ts, t_inc);
+    if (horizontal)
+      setLevelAltitude(ctrl_pts, ts, altitude, start_z, start_end_derivative[0].z(), start_end_derivative[2].z());
 
     traj = UniformBspline(ctrl_pts, 3, ts);
 
