@@ -1051,18 +1051,16 @@ def main():
             ):
                 finished = now
             if now - last_print > 5:
-                print(
-                    "SITL %.1fs mode=%s armed=%s lidar=%d goals=%d/%d"
-                    % (
-                        now - start_sim,
-                        state.mode,
-                        state.armed,
-                        frame,
-                        len(arrivals),
-                        len(goals),
-                    ),
-                    flush=True,
+                status = "SITL %.1fs mode=%s armed=%s lidar=%d" % (
+                    now - start_sim, state.mode, state.armed, frame
                 )
+                if a.stage != "forest" or waypoint_config is None:
+                    takeoff_count = int(a.stage == "forest")
+                    status += " goals=%d/%d" % (
+                        max(0, len(arrivals) - takeoff_count),
+                        len(goals) - takeoff_count,
+                    )
+                print(status, flush=True)
                 last_print = now
             if finished is not None:
                 # A goal crossing is not a settled arrival with a physical plant.

@@ -1,51 +1,101 @@
 Panels:
 - Class: rviz/Displays
+  Help Height: 70
   Name: Displays
+  Property Tree Widget:
+    Expanded: null
+    Splitter Ratio: 0.5
+  Tree Height: 333
 - Class: rviz/Views
+  Expanded:
+  - /Current View1
   Name: Views
+  Splitter Ratio: 0.5
+Preferences:
+  PromptSaveOnExit: true
+Toolbars:
+  toolButtonStyle: 2
 Visualization Manager:
   Class: ''
-  Global Options:
-    Fixed Frame: world
-    Background Color: 35; 40; 48
-    Frame Rate: 20
   Displays:
-  - Class: rviz/Grid
-    Name: Ground grid
-    Enabled: true
+  - Alpha: 0.3499999940395355
     Cell Size: 1
-    Plane Cell Count: 40
+    Class: rviz/Grid
     Color: 100; 110; 120
-    Alpha: 0.35
-  - Class: rviz/PointCloud2
-    Name: Forest PCD (display only)
     Enabled: true
-    Topic: /sim/view/forest
-    Queue Size: 2
-    Style: Points
-    Size (Pixels): 2
-    Size (m): 0.035
-    Position Transformer: XYZ
-    Color Transformer: AxisColor
-    Color: 80; 180; 110
-    Alpha: 0.65
+    Line Style:
+      Line Width: 0.029999999329447746
+      Value: Lines
+    Name: Ground grid
+    Normal Cell Count: 0
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0
+    Plane: XY
+    Plane Cell Count: 40
+    Reference Frame: <Fixed Frame>
+    Value: true
+  - Alpha: 0.6499999761581421
+    Autocompute Intensity Bounds: true
+    Autocompute Value Bounds:
+      Max Value: 26.31678581237793
+      Min Value: -3.4366114139556885
+      Value: true
     Axis: Z
+    Channel Name: intensity
+    Class: rviz/PointCloud2
+    Color: 80; 180; 110
+    Color Transformer: AxisColor
+    Decay Time: 0
+    Enabled: true
+    Invert Rainbow: false
+    Max Color: 255; 255; 255
+    Min Color: 0; 0; 0
+    Name: Forest PCD (display only)
+    Position Transformer: XYZ
+    Queue Size: 2
+    Selectable: true
+    Size (Pixels): 2
+    Size (m): 0.03500000014901161
+    Style: Points
+    Topic: /sim/view/forest
+    Unreliable: false
+    Use Fixed Frame: true
+    Use rainbow: true
+    Value: true
   - Class: rviz/Group
     Name: uav1
     Enabled: true
     Displays:
-    - Class: rviz/PointCloud2
-      Name: uav1 world cloud
-      Enabled: false
-      Topic: /uav1/world/cloud
-      Queue Size: 2
-      Style: Points
-      Size (Pixels): 2
-      Size (m): 0.035
-      Position Transformer: XYZ
-      Color Transformer: FlatColor
+    - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Autocompute Value Bounds:
+        Max Value: 10
+        Min Value: -10
+        Value: true
+      Axis: Z
+      Channel Name: intensity
+      Class: rviz/PointCloud2
       Color: 255; 230; 100
-      Alpha: 1
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: false
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Min Color: 0; 0; 0
+      Name: uav1 world cloud
+      Position Transformer: XYZ
+      Queue Size: 2
+      Selectable: true
+      Size (Pixels): 2
+      Size (m): 0.03500000014901161
+      Style: Points
+      Topic: /uav1/world/cloud
+      Unreliable: false
+      Use Fixed Frame: true
+      Use rainbow: true
+      Value: true
     - Class: rviz/Odometry
       Name: uav1 world odometry
       Enabled: true
@@ -79,18 +129,34 @@ Visualization Manager:
     Name: uav2
     Enabled: true
     Displays:
-    - Class: rviz/PointCloud2
-      Name: uav2 world cloud
-      Enabled: false
-      Topic: /uav2/world/cloud
-      Queue Size: 2
-      Style: Points
-      Size (Pixels): 2
-      Size (m): 0.035
-      Position Transformer: XYZ
-      Color Transformer: FlatColor
+    - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Autocompute Value Bounds:
+        Max Value: 10
+        Min Value: -10
+        Value: true
+      Axis: Z
+      Channel Name: intensity
+      Class: rviz/PointCloud2
       Color: 70; 190; 255
-      Alpha: 1
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: false
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Min Color: 0; 0; 0
+      Name: uav2 world cloud
+      Position Transformer: XYZ
+      Queue Size: 2
+      Selectable: true
+      Size (Pixels): 2
+      Size (m): 0.03500000014901161
+      Style: Points
+      Topic: /uav2/world/cloud
+      Unreliable: false
+      Use Fixed Frame: true
+      Use rainbow: true
+      Value: true
     - Class: rviz/Odometry
       Name: uav2 world odometry
       Enabled: true
@@ -120,24 +186,51 @@ Visualization Manager:
       Enabled: true
       Marker Topic: /sim/view/uav2/vehicle
       Queue Size: 10
+  Enabled: true
+  Global Options:
+    Background Color: 35; 40; 48
+    Default Light: true
+    Fixed Frame: world
+    Frame Rate: 20
+  Name: root
   Tools:
   - Class: rviz/Interact
+    Hide Inactive Objects: true
   - Class: rviz/MoveCamera
   - Class: rviz/Select
+  Value: true
   Views:
     Current:
       Class: rviz/Orbit
-      Name: Current View
-      Distance: 20
+      Distance: 18.098905563354492
+      Enable Stereo Rendering:
+        Stereo Eye Separation: 0.05999999865889549
+        Stereo Focal Distance: 1
+        Swap Stereo Eyes: false
+        Value: false
+      Field of View: 0.7853981852531433
       Focal Point:
-        X: 5
-        Y: -1
-        Z: 1.5
-      Pitch: 0.65
-      Yaw: 0.7
+        X: 2.5313775539398193
+        Y: 0.1859048306941986
+        Z: 2.5052106380462646
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.05000000074505806
+      Invert Z Axis: false
+      Name: Current View
+      Near Clip Distance: 0.009999999776482582
+      Pitch: 0.9099999070167542
       Target Frame: world
+      Yaw: 3.1499998569488525
+    Saved: null
 Window Geometry:
-  Width: 1300
+  Displays:
+    collapsed: false
   Height: 850
-  X: 40
-  Y: 40
+  Hide Left Dock: false
+  Hide Right Dock: false
+  QMainWindow State: 000000ff00000000fd000000010000000000000156000002fcfc0200000002fb000000100044006900730070006c006100790073010000003b000001ce000000c700fffffffb0000000a00560069006500770073010000020f00000128000000a000ffffff000003b8000002fc00000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  Views:
+    collapsed: false
+  Width: 1300
+  X: 422
+  Y: 666

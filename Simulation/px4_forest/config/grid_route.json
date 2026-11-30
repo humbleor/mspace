@@ -3,17 +3,17 @@
   "grid_direction": 0,
   "x": {
     "min": 0,
-    "max": 32,
+    "max": 25,
     "step": 8
   },
   "y": {
     "min": 0,
-    "max": 16,
+    "max": 25,
     "step": 8
   },
   "z": {
     "min": 2,
     "max": 2,
-    "step": 2
+    "step": 1
   }
 }

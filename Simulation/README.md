@@ -105,6 +105,10 @@ cd ~/workspace/mspace
 SCENE=artifacts/forest_lio/003_grid_aligned_20261116/scene.json
 BAG=artifacts/forest_lio/003_full_20261116/003_scan_template.bag
 bash Simulation/start.sh full --scene "$SCENE" --template-bag "$BAG" --speed 0.2
+
+# 
+GEOMETRY=artifacts/px4_forest/full_20261130_213452_423596/forest_geometry.json
+bash Simulation/start.sh full --scene "$SCENE" --template-bag "$BAG" --speed 0.2 --forest-geometry "$GEOMETRY"
 ```
 
 换终端后重新设置 `SCENE` 和 `BAG`。脚本会自动加载 ROS、Livox 和项目环境。可在单机命令末尾加 `--dry-run` 检查输入，不启动进程。不传场景和 bag 时才使用默认路径 `artifacts/forest_lio/route_125_155.json` 和 `~/bagfiles/yxb_20260208-104116.bag`，缺失时不会自动生成；省略模式等同于 `full`。

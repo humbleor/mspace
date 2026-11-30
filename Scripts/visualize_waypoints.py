@@ -9,24 +9,16 @@ Supports 3 distribution modes (matching ego_replan_fsm.cpp):
 
 Usage examples:
   # Grid mode — Y-advance + X-return (default)
-  python3 Scripts/visualize_waypoints.py --mode 0 \
-    --min-x -10 --max-x 10 --min-y 0 --max-y 30 \
-    --step-x 2.0 --step-y 2.0 --step-z 0.5
+  python3 Scripts/visualize_waypoints.py --mode 0 --min-x -10 --max-x 10 --min-y 0 --max-y 30 --min-z 2 --max-z 3--step-x 2.0 --step-y 2.0 --step-z 0.5
 
   # Grid mode — X-advance + Y-return
-  python3 Scripts/visualize_waypoints.py --mode 0 --grid-direction 1 \
-    --min-x -10 --max-x 10 --min-y 0 --max-y 30 \
-    --step-x 2.0 --step-y 2.0 --step-z 0.5
+  python3 Scripts/visualize_waypoints.py --mode 0 --grid-direction 1 --min-x 0 --max-x 25 --min-y 0 --max-y 25 --min-z 2 --max-z 3 --step-x 2.0 --step-y 2.0 --step-z 0.5
 
   # Sinusoidal mode
-  python3 visualize_waypoints.py --mode 1 \
-    --min-x -5 --max-x 5 --min-y -5 --max-y 5 --min-z 2 --max-z 4 \
-    --step-xy 1.0
+  python3 visualize_waypoints.py --mode 1 --min-x -5 --max-x 5 --min-y -5 --max-y 5 --min-z 2 --max-z 4 --step-xy 1.0
 
   # Spiral mode
-  python3 visualize_waypoints.py --mode 2 \
-    --center-x 0 --center-y 0 --radius 5 --num-segments 8 \
-    --min-z 2 --max-z 6 --step-z 0.5
+  python3 visualize_waypoints.py --mode 2 --center-x 0 --center-y 0 --radius 5 --num-segments 8 --min-z 2 --max-z 6 --step-z 0.5
 """
 
 import argparse
