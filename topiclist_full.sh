@@ -2,7 +2,7 @@
 # 录制全部话题，Ctrl+C 结束。
 
 BAG_DIR="${BAG_DIR:-$HOME/data}"
-PREFIX="${PREFIX:-flight_$(date +%Y%m%d-%H%M%S)}"
+PREFIX="${PREFIX:-flight_full_$(date +%Y%m%d-%H%M%S)}"
 MAX_SIZE="${MAX_SIZE:-4096}"  # 每包最大 MB
 MIN_SPACE="${MIN_SPACE:-5G}"  # 最低剩余磁盘空间
 
