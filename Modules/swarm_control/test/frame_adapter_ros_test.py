@@ -96,7 +96,7 @@ class AdapterTest(unittest.TestCase):
                             "body_in_imu/translation": [0., 0., 0.],
                             "body_in_imu/rpy": [0., 0., 0.]}.items():
             rospy.set_param("/test_adapter/"+name, value)
-        nodes = roslib.packages.find_node("prometheus_swarm_control", "swarm_frame_adapter")
+        nodes = roslib.packages.find_node("swarm_control", "swarm_frame_adapter")
         self.assertTrue(nodes, "adapter executable not built")
         self.node = subprocess.Popen([nodes[0], "__name:=test_adapter"], stdout=self.log,
                                      stderr=subprocess.STDOUT, start_new_session=True)
@@ -137,7 +137,7 @@ class AdapterTest(unittest.TestCase):
             if time.monotonic() > deadline:
                 self.fail("adapter did not release its subscriptions")
             time.sleep(.02)
-        nodes = roslib.packages.find_node("prometheus_swarm_control", "swarm_frame_adapter")
+        nodes = roslib.packages.find_node("swarm_control", "swarm_frame_adapter")
         self.node = subprocess.Popen([nodes[0], "__name:=test_adapter"], stdout=self.log,
                                      stderr=subprocess.STDOUT, start_new_session=True)
         self.addCleanup(stop, self.node)
@@ -257,7 +257,7 @@ class AdapterTest(unittest.TestCase):
         for name, value in {"uav_id": 2, "swarm_num": 2, "controller_flag": 1,
                             "require_frame_ready": True}.items():
             rospy.set_param("/test_controller/"+name, value)
-        nodes = roslib.packages.find_node("prometheus_swarm_control", "swarm_controller")
+        nodes = roslib.packages.find_node("swarm_control", "swarm_controller")
         proc = subprocess.Popen([nodes[0], "__name:=test_controller",
                                  "/uav1/frame_ready:=/test/frame1", "/uav2/frame_ready:=/test/frame2",
                                  "/uav2/mavros/setpoint_raw/local:=/test/controller_setpoint"],

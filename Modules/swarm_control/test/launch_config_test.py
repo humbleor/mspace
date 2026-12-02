@@ -21,7 +21,7 @@ class LaunchTest(unittest.TestCase):
             add(cfg, "fast_lio", "launch/swarm_mid360_driver.launch", "uav_id:=%d" % uid)
             add(cfg, "fast_lio", "launch/mapping_mid360.launch", *common, "rviz:=false")
             add(cfg, "mavros_bringup", "launch/px4_mavros_swarm_basic.launch", *common)
-            add(cfg, "prometheus_swarm_control", "launch/ego_swarm_control.launch", *common,
+            add(cfg, "swarm_control", "launch/ego_swarm_control.launch", *common,
                 "swarm_num:=2", "uav_init_y:=%d" % (5 if uid == 2 else 0))
             add(cfg, "ego_planner", "launch_new/real_ego_run.launch", *common)
             ns = "/uav%d" % uid
@@ -56,19 +56,21 @@ class LaunchTest(unittest.TestCase):
         self.assertIn("/uav1/livox_lidar_publisher2", names)
         self.assertIn("/uav2/livox_lidar_publisher2", names)
 
-    def test_legacy_defaults(self):
+    def test_world_frame_initial_offset(self):
         cfg = roslaunch.config.ROSLaunchConfig()
-        add(cfg, "fast_lio", "launch/mapping_mid360.launch", "rviz:=false")
-        add(cfg, "prometheus_swarm_control", "launch/ego_swarm_control.launch", "uav_init_y:=3")
-        add(cfg, "ego_planner", "launch_new/real_ego_run.launch")
-        self.assertEqual(value(cfg, "/frames/world"), "world")
-        self.assertEqual(value(cfg, "/frames/body"), "body")
-        self.assertEqual(value(cfg, "/frames/high_freq_body"), "base_link")
-        self.assertEqual(value(cfg, "/swarm_estimator_uav_1/offset_y"), 3)
-        self.assertTrue(value(cfg, "/swarm_estimator_uav_1/publish_visualization"))
-        self.assertFalse(value(cfg, "/swarm_controller_uav_1/require_frame_ready"))
-        self.assertFalse(value(cfg, "/uav_1_ego_planner_node/fsm/odom_twist_in_body"))
-        self.assertFalse(any(n.type == "swarm_frame_adapter" for n in cfg.nodes))
+        common = ("uav_id:=1", "enable_world_frame:=true")
+        add(cfg, "fast_lio", "launch/mapping_mid360.launch", *common, "rviz:=false")
+        add(cfg, "swarm_control", "launch/ego_swarm_control.launch", *common, "uav_init_y:=3")
+        add(cfg, "ego_planner", "launch_new/real_ego_run.launch", *common)
+        self.assertEqual(value(cfg, "/uav1/frames/world"), "uav1/lio_init")
+        self.assertEqual(value(cfg, "/uav1/frames/body"), "uav1/lio_body")
+        self.assertEqual(value(cfg, "/uav1/frames/high_freq_body"), "uav1/lio_body")
+        self.assertEqual(value(cfg, "/swarm_estimator_uav_1/offset_y"), 0)
+        self.assertEqual(value(cfg, "/swarm_frame_adapter_uav_1/init_y"), 3)
+        self.assertFalse(value(cfg, "/swarm_estimator_uav_1/publish_visualization"))
+        self.assertTrue(value(cfg, "/swarm_controller_uav_1/require_frame_ready"))
+        self.assertTrue(value(cfg, "/uav_1_ego_planner_node/fsm/odom_twist_in_body"))
+        self.assertTrue(any(n.type == "swarm_frame_adapter" for n in cfg.nodes))
 
     def test_single_uav_world_script_wiring(self):
         # Mirrors ego_fastlio2_one_livox.sh in its default world mode.
@@ -79,7 +81,7 @@ class LaunchTest(unittest.TestCase):
             "lidar_topic:=/uav1/livox/lidar_192_168_2_174",
             "imu_topic:=/uav1/livox/imu_192_168_2_174")
         add(cfg, "mavros_bringup", "launch/px4_mavros.launch", *common)
-        add(cfg, "prometheus_swarm_control", "launch/ego_swarm_control.launch", *common, "swarm_num:=1")
+        add(cfg, "swarm_control", "launch/ego_swarm_control.launch", *common, "swarm_num:=1")
         add(cfg, "ego_planner", "launch_new/real_ego_run.launch", *common)
         est, ctrl, planner = "/swarm_estimator_uav_1", "/swarm_controller_uav_1", "/uav_1_ego_planner_node"
         self.assertEqual(value(cfg, "/uav1/frames/world"), "uav1/lio_init")

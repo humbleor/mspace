@@ -24,7 +24,7 @@
 | `Modules/ego_planner_swarm/plan_manage/`        | 规划管理及启动配置，`ego_planner`            |
 | `Modules/ego_planner_swarm/drone_detect_lidar/` | 雷达机间检测，`drone_detect_lidar`           |
 | `Modules/ego_planner_swarm/swarm_conn_brige/`  | 多机消息桥接，`swarm_conn_brige`            |
-| `Modules/swarm_control/`                        | 控制与地面站，`prometheus_swarm_control`     |
+| `Modules/swarm_control/`                        | 控制与地面站，`swarm_control`     |
 | `Modules/realsense_ros/`                        | RealSense 驱动，包含`realsense2_camera`      |
 | `Experiment/mavros/`                            | MAVROS 启动配置，`mavros_bringup`            |
 

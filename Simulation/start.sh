@@ -139,7 +139,7 @@ from pathlib import Path
 import rospkg
 stage,scene,bag,speed,duration,instance=sys.argv[1:]
 assert 0<float(speed)<=1 and float(duration)>10 and 0<=int(instance)<254, "Invalid speed/duration/instance"
-for name in ("fast_lio","ego_planner","prometheus_swarm_control","livox_ros_driver2","mavros"):
+for name in ("fast_lio","ego_planner","swarm_control","livox_ros_driver2","mavros"):
     rospkg.RosPack().get_path(name)
 if stage=="forest":
     scene=Path(scene)

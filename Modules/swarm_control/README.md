@@ -1,6 +1,6 @@
 # swarm_control — 无人机群控制模块
 
-**ROS 包名:** `prometheus_swarm_control`
+**ROS 包名:** `swarm_control`
 
 ## 概述
 
@@ -267,7 +267,7 @@ MAVROS → PX4 FlightTaskOffboard → 混控器 → 电机
 
 ```bash
 source devel/setup.bash
-roslaunch prometheus_swarm_control ego_swarm_control.launch uav_id:=1 swarm_num:=1
+roslaunch swarm_control ego_swarm_control.launch uav_id:=1 swarm_num:=1
 ```
 
 此 launch 文件同时启动 `swarm_estimator`、`swarm_controller`、`ego_traj_to_cmd` 三个核心节点。
@@ -278,7 +278,7 @@ roslaunch prometheus_swarm_control ego_swarm_control.launch uav_id:=1 swarm_num:
 
 ```bash
 # 地面站终端
-roslaunch prometheus_swarm_control ego_station.launch swarm_num:=2
+roslaunch swarm_control ego_station.launch swarm_num:=2
 
 # 各机分别启动 (见项目根目录脚本)
 ./ego_fastlio2_swarm_uav1.sh

@@ -5,18 +5,18 @@
 	<arg name="start_terminal_control" default="false"/>
 
 	<!-- 启动地面站 -->
-	<node pkg="prometheus_swarm_control" type="swarm_ground_station" name="swarm_ground_station" output="screen" launch-prefix="gnome-terminal --tab --">
+	<node pkg="swarm_control" type="swarm_ground_station" name="swarm_ground_station" output="screen" launch-prefix="gnome-terminal --tab --">
 		<param name="swarm_num" value="$(arg swarm_num)"/>
 	</node>
 
-	<node if="$(arg start_terminal_control)" pkg="prometheus_swarm_control" type="swarm_terminal_control" name="swarm_terminal_control" output="screen" launch-prefix="gnome-terminal --">
+	<node if="$(arg start_terminal_control)" pkg="swarm_control" type="swarm_terminal_control" name="swarm_terminal_control" output="screen" launch-prefix="gnome-terminal --">
 		<param name="uav_id" value="1" />
 		<param name="sim_mode" value="false" />
 	</node>
 
 	<arg name="launch_swarm" value="$(eval arg('swarm_num') >= 2)"/>
 	<group if="$(arg launch_swarm)">
-		<node if="$(arg start_terminal_control)" pkg="prometheus_swarm_control" type="swarm_terminal_control" name="swarm_terminal_control_uav2" output="screen" launch-prefix="gnome-terminal --">
+		<node if="$(arg start_terminal_control)" pkg="swarm_control" type="swarm_terminal_control" name="swarm_terminal_control_uav2" output="screen" launch-prefix="gnome-terminal --">
 			<param name="uav_id" value="2" />
 			<param name="sim_mode" value="false" />
 		</node>
@@ -24,7 +24,7 @@
 
 	<arg name="rviz" default="true"/>
     <group if="$(arg rviz)">
-		<node type="rviz" name="rviz_ego" pkg="rviz" args="-d $(find prometheus_swarm_control)/launch/ego.rviz" />
+		<node type="rviz" name="rviz_ego" pkg="rviz" args="-d $(find swarm_control)/launch/ego.rviz" />
 	</group> 
 
 </launch>

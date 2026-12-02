@@ -46,7 +46,7 @@ catkin_make --source Modules/ego_planner_swarm --build build/ego_planner_swarm
 | `Modules/ego_planner_swarm/plan_manage/`        | `ego_planner`                 | 规划管理与启动配置         |
 | `Modules/ego_planner_swarm/drone_detect_lidar/` | `drone_detect_lidar`          | 雷达机间检测               |
 | `Modules/ego_planner_swarm/swarm_conn_brige/`  | `swarm_conn_brige`           | 多机消息桥接               |
-| `Modules/swarm_control/`                        | `prometheus_swarm_control`    | 控制与地面站               |
+| `Modules/swarm_control/`                        | `swarm_control`    | 控制与地面站               |
 | `Modules/realsense_ros/`                        | 包含 `realsense2_camera` 等包 | 相机驱动                   |
 | `Experiment/mavros/`                            | `mavros_bringup`              | PX4 MAVROS 启动配置        |
 

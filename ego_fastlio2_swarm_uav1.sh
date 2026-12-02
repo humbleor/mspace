@@ -45,8 +45,8 @@ until rostopic list >/dev/null 2>&1; do sleep 1; done
 gnome-terminal \
 --window -e "bash -c \"sleep 5; $DRIVER_CMD; exec bash\"" \
 --tab -e "bash -c \"sleep 15; $LIO_CMD; exec bash\"" \
---tab -e "bash -c \"sleep 10; roslaunch prometheus_swarm_control ego_swarm_control.launch $CONTROL_ARGS; exec bash\"" \
+--tab -e "bash -c \"sleep 10; roslaunch swarm_control ego_swarm_control.launch $CONTROL_ARGS; exec bash\"" \
 --tab -e "bash -c \"sleep 30; roslaunch ego_planner real_ego_run.launch $PLANNER_ARGS $GRID_ARGS; exec bash\"" \
 --tab -e "bash -c \"sleep 10; roslaunch swarm_conn_brige bridge.launch $BRIDGE_ARGS; exec bash\"" \
---tab -e "bash -c \"sleep 15; roslaunch prometheus_swarm_control ego_station.launch swarm_num:=2; exec bash\"" \
+--tab -e "bash -c \"sleep 15; roslaunch swarm_control ego_station.launch swarm_num:=2; exec bash\"" \
 --tab -e "bash -c \"sleep 5; roslaunch realsense2_camera rs_camera.launch $CAMERA_ARGS; exec bash\""

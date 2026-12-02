@@ -183,7 +183,7 @@ class RuntimeTest(unittest.TestCase):
         return p
 
     def test_bridge_speed_follows_usable_neighbor_trajectories(self):
-        self.launch("prometheus_swarm_control", "swarm_controller", "trajectory_speed_test",
+        self.launch("swarm_control", "swarm_controller", "trajectory_speed_test",
                     {"uav_id": 1, "swarm_num": 2, "controller_flag": 1,
                      "controller_hz": 50.0, "flag_printf": False, "use_bridge": True})
         cmd_pub = self.pub("/uav1/prometheus/swarm_command", SwarmCommand)
@@ -225,7 +225,7 @@ class RuntimeTest(unittest.TestCase):
         from rosgraph_msgs.msg import Log
 
         logs = self.sub("/rosout", Log)
-        self.launch("prometheus_swarm_control", "swarm_controller", "bridge_heartbeat_test",
+        self.launch("swarm_control", "swarm_controller", "bridge_heartbeat_test",
                     {"uav_id": 1, "swarm_num": 1, "controller_flag": 1,
                      "require_frame_ready": False, "flag_printf": False})
         heartbeat = self.pub("/uav1/bridge_connection_state", Bool)
@@ -239,7 +239,7 @@ class RuntimeTest(unittest.TestCase):
 
     def test_takeoff_height_lowercase_controls_synthetic_z_target(self):
         targets = self.sub("/test/takeoff_target", PositionTarget)
-        self.launch("prometheus_swarm_control", "swarm_controller", "takeoff_test",
+        self.launch("swarm_control", "swarm_controller", "takeoff_test",
                     {"uav_id":1,"swarm_num":1,"controller_flag":1,
                      "require_frame_ready":False,"takeoff_height":1.7,"flag_printf":False},
                     ["/uav1/mavros/setpoint_raw/local:=/test/takeoff_target"])

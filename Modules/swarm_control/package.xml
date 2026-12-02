@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <package format="2">
-  <name>prometheus_swarm_control</name>
+  <name>swarm_control</name>
   <version>0.0.0</version>
-  <description>The prometheus_swarm_control package</description>
+  <description>The swarm_control package</description>
 
   <maintainer email="fatmoonqyp@126.com">Yuhua Qi</maintainer>
   <author email="fatmoonqyp@126.com">Yuhua Qi</author>
@@ -29,9 +29,6 @@
   <depend>tf</depend>
   <depend>tf2_ros</depend>
   <depend>eigen</depend>
-
-
-
 
   <export>
 

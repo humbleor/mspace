@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 2.8.3)
-project(prometheus_swarm_control)
+project(swarm_control)
 
 ## Compile as C++11, supported in ROS Kinetic and newer
 # add_compile_options(-std=c++11)
@@ -77,27 +77,27 @@ add_dependencies(swarm_frame_adapter ${catkin_EXPORTED_TARGETS})
 target_link_libraries(swarm_frame_adapter ${catkin_LIBRARIES})
 
 add_executable(swarm_estimator src/swarm_estimator.cpp)
-add_dependencies(swarm_estimator prometheus_swarm_control_gencpp)
+add_dependencies(swarm_estimator swarm_control_gencpp)
 target_link_libraries(swarm_estimator ${catkin_LIBRARIES})
 
 add_executable(swarm_controller src/swarm_controller.cpp)
-add_dependencies(swarm_controller prometheus_swarm_control_gencpp)
+add_dependencies(swarm_controller swarm_control_gencpp)
 target_link_libraries(swarm_controller ${catkin_LIBRARIES})
 
 add_executable(swarm_ground_station src/swarm_ground_station.cpp)
-add_dependencies(swarm_ground_station prometheus_swarm_control_gencpp)
+add_dependencies(swarm_ground_station swarm_control_gencpp)
 target_link_libraries(swarm_ground_station ${catkin_LIBRARIES})
 
 add_executable(swarm_formation_control src/swarm_formation_control.cpp)
-add_dependencies(swarm_formation_control prometheus_swarm_control_gencpp)
+add_dependencies(swarm_formation_control swarm_control_gencpp)
 target_link_libraries(swarm_formation_control ${catkin_LIBRARIES})
 
 add_executable(swarm_terminal_control src/swarm_terminal_control.cpp)
-add_dependencies(swarm_terminal_control prometheus_swarm_control_gencpp)
+add_dependencies(swarm_terminal_control swarm_control_gencpp)
 target_link_libraries(swarm_terminal_control ${catkin_LIBRARIES})
 
 add_executable(ego_traj_to_cmd src/ego_traj_to_cmd.cpp)
-add_dependencies(ego_traj_to_cmd prometheus_swarm_control_gencpp)
+add_dependencies(ego_traj_to_cmd swarm_control_gencpp)
 target_link_libraries(ego_traj_to_cmd ${catkin_LIBRARIES})
 
 #############
@@ -146,7 +146,7 @@ install(TARGETS swarm_frame_adapter RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DES
 #############
 
 ## Add gtest based cpp test target and link libraries
-# catkin_add_gtest(${PROJECT_NAME}-test test/test_prometheus_swarm_control.cpp)
+# catkin_add_gtest(${PROJECT_NAME}-test test/test_swarm_control.cpp)
 # if(TARGET ${PROJECT_NAME}-test)
 #   target_link_libraries(${PROJECT_NAME}-test ${PROJECT_NAME})
 # endif()

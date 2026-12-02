@@ -67,7 +67,7 @@ class HandoverTest(unittest.TestCase):
         self.mode="MANUAL" if self._testMethodName in ("test_automatic_takeoff_is_not_overwritten_on_ground","test_cancelled_takeoff_permission_is_not_reused") else "POSCTL";self.armed=True;self.air=True;self.ready=True;self.connected=True
         name="test_mission_bridge"
         for k,v in {"uav_id":2,"enable_mission_gate":True,"require_frame_ready":True,"handover/settle_time":.2,"handover/feedback_timeout":.25,"handover/trajectory_timeout":.25}.items():rospy.set_param("/"+name+"/"+k,v)
-        exe=roslib.packages.find_node("prometheus_swarm_control","ego_traj_to_cmd")[0]
+        exe=roslib.packages.find_node("swarm_control","ego_traj_to_cmd")[0]
         f=open(OUT/(self._testMethodName+".log"),"w");self.addCleanup(f.close)
         node=subprocess.Popen([exe,"__name:="+name],stdout=f,stderr=subprocess.STDOUT,start_new_session=True);self.addCleanup(stop,node)
         self.addCleanup(self.cleanup)
