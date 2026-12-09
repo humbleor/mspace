@@ -2,6 +2,8 @@
 #define _BSPLINE_OPTIMIZER_H_
 
 #include <Eigen/Eigen>
+#include <cmath>
+#include <limits>
 #include <path_searching/dyn_a_star.h>
 #include <bspline_opt/uniform_bspline.h>
 #include <plan_env/grid_map.h>
@@ -105,6 +107,7 @@ namespace ego_planner
     void setSwarmTrajsSnapshot(const SwarmTrajData &snapshot);
     void setDroneId(const int drone_id);
     void setHorizontalPlanning(bool enabled) { horizontal_planning_ = enabled; }
+    void setAltitudeBounds(double min_z, double max_z) { min_altitude_ = min_z; max_altitude_ = max_z; }
 
     // optional inputs
     void setGuidePath(const vector<Eigen::Vector3d> &guide_pt);
@@ -170,6 +173,14 @@ namespace ego_planner
 
     bool horizontal_planning_ = false;
     bool horizontal_search_failed_ = false;
+    double min_altitude_ = -std::numeric_limits<double>::infinity();
+    double max_altitude_ = std::numeric_limits<double>::infinity();
+    bool hasAltitudeBounds() const { return std::isfinite(min_altitude_) || std::isfinite(max_altitude_); }
+    bool withinAltitudeBounds(const Eigen::Vector3d &p) const {
+      return horizontal_planning_ || !hasAltitudeBounds() ||
+             (p.z() >= min_altitude_ - 1e-4 && p.z() <= max_altitude_ + 1e-4);
+    }
+    void calcAltitudeBoundCost(const Eigen::MatrixXd &q, double &cost, Eigen::MatrixXd &gradient) const;
     int variable_num_;              // optimization variables
     int iter_num_;                  // iteration of the solver
     Eigen::VectorXd best_variable_; //

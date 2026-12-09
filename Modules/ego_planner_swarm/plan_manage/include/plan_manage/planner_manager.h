@@ -3,6 +3,7 @@
 
 #include <stdlib.h>
 
+#include <limits>
 #include <mutex>
 #include <bspline_opt/bspline_optimizer.h>
 #include <bspline_opt/uniform_bspline.h>
@@ -31,7 +32,9 @@ namespace ego_planner
     /* main planning interface */
     bool reboundReplan(Eigen::Vector3d start_pt, Eigen::Vector3d start_vel, Eigen::Vector3d start_acc,
                        Eigen::Vector3d end_pt, Eigen::Vector3d end_vel, bool flag_polyInit, bool flag_randomPolyTraj,
-                       bool horizontal = false);
+                       bool horizontal = false, bool strict_waypoint = false,
+                       double min_altitude = -std::numeric_limits<double>::infinity(),
+                       double max_altitude = std::numeric_limits<double>::infinity());
     bool EmergencyStop(Eigen::Vector3d stop_pos);
     bool planGlobalTraj(const Eigen::Vector3d &start_pos, const Eigen::Vector3d &start_vel, const Eigen::Vector3d &start_acc,
                         const Eigen::Vector3d &end_pos, const Eigen::Vector3d &end_vel, const Eigen::Vector3d &end_acc);

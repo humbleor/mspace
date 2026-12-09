@@ -31,10 +31,11 @@ from scene import to_local, to_world, footprint_evidence
 from coverage_map import CoverageMap
 from runtime_model import prepare_model
 from motion import lidar_motion
-from waypoints import load_wps
+from waypoints import load_wps, scan_section_reached, ordered_scan_sections
 from module_launch import prepare_modules
 from collision_evidence import collision_acceptance, ego_acceptance, validate_parameters
-from forest_geometry import extract_geometry, geometry_model
+from forest_geometry import geometry_model
+from fleet_startup import cached_geometry
 from contact_evidence import contact_records, contact_acceptance
 
 
@@ -66,6 +67,19 @@ def main():
         "--template-bag",
         type=Path,
         default=Path("/home/mspace/bagfiles/yxb_20260208-104116.bag"),
+    )
+    ap.add_argument(
+        "--template-topic",
+        default="/livox/lidar_192_168_2_181",
+        help="Livox CustomMsg topic inside --template-bag used for scan patterns",
+    )
+    ap.add_argument(
+        "--template-window",
+        nargs=2,
+        type=float,
+        default=(40.0, 120.0),
+        metavar=("START", "END"),
+        help="Seconds after template bag start to sample scan patterns from",
     )
     ap.add_argument("--duration", type=float, default=100)
     ap.add_argument("--takeoff-height", type=float, default=1.5)
@@ -251,6 +265,7 @@ def main():
     goals = np.array(
         [[0, 0, 1.2 if a.stage == "forest" else a.takeoff_height]], dtype=float
     )
+    scan_segments = False
     module_info = {}
     renderer = None
     templates = None
@@ -265,6 +280,7 @@ def main():
         else:
             route = np.asarray(scene["goals_local"], dtype=float).copy()
             route[:, 2] += a.takeoff_height
+        scan_segments = bool(waypoint_config or scene.get("preparation", {}).get("waypoint_config"))
         if a.goals:
             route = route[: a.goals]
         goals = np.vstack([goals, route])
@@ -299,33 +315,20 @@ def main():
                     assume_local_frame=a.trunk_assume_local_frame,
                     min_observations=a.trunk_min_observations,
                 )
-            elif a.forest_geometry:
-                geometry = json.loads(a.forest_geometry.read_text())
-                print(
-                    "Using cached forest geometry: " + str(a.forest_geometry),
-                    flush=True,
-                )
             else:
+                runs_dir = ROOT / "artifacts/px4_forest"
+                geometry, cache_info = cached_geometry(
+                    local_map, runs_dir / "geometry_cache",
+                    previous_root=runs_dir, explicit=a.forest_geometry,
+                )
+                source_path = (cache_info.get("previous_path") or cache_info.get("cache_path")
+                               or cache_info.get("path"))
                 print(
-                    "Extracting forest trunks before physics startup; reuse --forest-geometry to skip this step.",
+                    f"Forest geometry source: {cache_info['source']} ({source_path})",
                     flush=True,
                 )
-                geometry = extract_geometry(local_map)
+                write_json(out / "geometry_cache.json", cache_info)
             print("Forest geometry: " + json.dumps(geometry["counts"]), flush=True)
-            import hashlib
-
-            digest = hashlib.sha256(
-                np.ascontiguousarray(local_map, dtype="<f8").tobytes()
-            ).hexdigest()
-            if (
-                geometry.get("local_map_sha256") != digest
-                or geometry.get("frame") != "world"
-            ):
-                raise ValueError(
-                    "Forest collision geometry does not match local map/frame"
-                )
-            if not geometry.get("colliders"):
-                raise ValueError("No supported forest collision shapes")
             write_json(out / "forest_geometry.json", geometry)
         if a.gui in ("both", "rviz"):
             # Display-only thinning; the sensor BVH retains the complete map.
@@ -336,7 +339,11 @@ def main():
                 ),
             )
         templates = templates_from_bag(
-            a.template_bag, "/livox/lidar_192_168_2_181", 24, 0.1, window=(40, 120)
+            a.template_bag,
+            a.template_topic,
+            24,
+            0.1,
+            window=tuple(a.template_window),
         )
         cfg = yaml.safe_load(
             (ROOT / "Modules/fast_lio2/config/mid360.yaml").read_text()
@@ -357,6 +364,7 @@ def main():
             world_frame=a.world_frame,
             simulation_speed=a.speed,
             trunk_dump=trunk_dump,
+            scan_segments=scan_segments,
         )
         write_json(out / "module_alignment.json", module_info)
     gazebo = prepare_model(
@@ -424,6 +432,7 @@ def main():
     active = -1
     last_goal = -1
     finished = None
+    settle_origin = None
     accepted_goals = goals.copy()
     takeoff_sent = False
     trigger_sent = False
@@ -1034,12 +1043,11 @@ def main():
                 elif lio:
                     if trigger_sent:
                         index = len(arrivals)
-                        if (
-                            index < len(goals)
-                            and np.linalg.norm(
-                                np.asarray(lio[-1][1:4]) - accepted_goals[index]
-                            )
-                            < 0.5
+                        position = np.asarray(lio[-1][1:4])
+                        if index < len(goals) and (
+                            scan_section_reached(goals[index-1], goals[index], position,
+                                                 final=index == len(goals)-1, first=index == 1) if scan_segments else
+                            np.linalg.norm(position - accepted_goals[index]) < 0.5
                         ):
                             arrivals.append([index, now])
             if (
@@ -1047,16 +1055,18 @@ def main():
                 and len(arrivals) == len(goals)
                 and finished is None
                 and lio
-                and np.linalg.norm(np.asarray(lio[-1][1:4]) - accepted_goals[-1]) < 0.2
+                and (scan_section_reached(goals[-2], goals[-1], lio[-1][1:4], inset=0.15) if scan_segments else
+                     np.linalg.norm(np.asarray(lio[-1][1:4]) - accepted_goals[-1]) < 0.2)
             ):
                 finished = now
+                settle_origin = np.asarray(lio[-1][1:4])
             if now - last_print > 5:
                 status = "SITL %.1fs mode=%s armed=%s lidar=%d" % (
                     now - start_sim, state.mode, state.armed, frame
                 )
-                if a.stage != "forest" or waypoint_config is None:
+                if a.stage != "forest" or waypoint_config is None or scan_segments:
                     takeoff_count = int(a.stage == "forest")
-                    status += " goals=%d/%d" % (
+                    status += (" legs=%d/%d" if scan_segments else " goals=%d/%d") % (
                         max(0, len(arrivals) - takeoff_count),
                         len(goals) - takeoff_count,
                     )
@@ -1071,7 +1081,8 @@ def main():
                 )
                 if (
                     estimate is None
-                    or np.linalg.norm(estimate - accepted_goals[-1]) > 0.2
+                    or (scan_segments and not scan_section_reached(goals[-2], goals[-1], estimate))
+                    or np.linalg.norm(estimate - (settle_origin if scan_segments else accepted_goals[-1])) > 0.2
                 ):
                     finished = None
                 elif now - finished > 3:
@@ -1175,7 +1186,8 @@ def main():
             last_truth = np.asarray(truth[-1][1:4]) - initial
         success = (
             finished is not None
-            and np.linalg.norm(last_truth - accepted_goals[-1]) < 0.3
+            and (scan_section_reached(goals[-2], goals[-1], last_truth) if scan_segments else
+                 np.linalg.norm(last_truth - accepted_goals[-1]) < 0.3)
             and state.armed
             and state.mode == "OFFBOARD"
             and (world_evidence is None or world_evidence["passed"])
@@ -1190,7 +1202,8 @@ def main():
             raise RuntimeError("GNSS-denied EKF parameters not active")
         if not success:
             errors.append(
-                "Mission did not settle within the goal tolerance while armed in OFFBOARD"
+                "Scan did not finish and settle in the terminal section while armed in OFFBOARD"
+                if scan_segments else "Mission did not settle within the goal tolerance while armed in OFFBOARD"
             )
         if a.stage == "forest":
             # Stop time before potentially expensive independent acceptance. No
@@ -1303,6 +1316,19 @@ def main():
         local = raw.copy()
         if initial is not None and len(local):
             local[:, 1:4] -= initial
+        segment_evidence = None
+        if scan_segments:
+            trigger_stamp = arrivals[0][1] if arrivals else float("inf")
+            segment_evidence = ordered_scan_sections(local, goals, trigger_stamp)
+            window = local[local[:, 0] >= local[-1, 0] - 3] if len(local) else local
+            settled = (len(window) > 1 and window[-1, 0] - window[0, 0] >= 2.95 and
+                       np.max(np.linalg.norm(window[:, 1:4] - window[0, 1:4], axis=1)) <= 0.2 and
+                       all(scan_section_reached(goals[-2], goals[-1], point) for point in window[:, 1:4]))
+            segment_evidence["settled_at_end"] = bool(settled)
+            write_json(out / "scan_segment_evidence.json", segment_evidence)
+            if not segment_evidence["complete"] or not settled:
+                errors.append("Physics did not confirm ordered scan legs and settling in the terminal region")
+                success = False
         if a.stage == "forest" and collision["status"] == "not_applicable":
             try:
                 if initial is None:
@@ -1394,6 +1420,7 @@ def main():
                 "flight_end_sim_s": flight_end,
                 "goals": goals,
                 "accepted_goals": accepted_goals,
+                "scan_segment_evidence": segment_evidence,
                 "module_alignment": module_info,
                 "native_trigger_sent": trigger_sent,
                 "mission_handover_events": mission_events,

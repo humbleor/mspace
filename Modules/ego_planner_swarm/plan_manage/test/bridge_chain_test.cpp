@@ -25,6 +25,42 @@
 #include <stdexcept>
 
 void require(bool ok, const char *why) { if (!ok) throw std::runtime_error(why); }
+
+void testStrictWaypointArrivalDuringReplan()
+{
+  using FSM = ego_planner::EGOReplanFSM;
+  FSM fsm;
+  fsm.target_type_ = FSM::PRESET_TARGET;
+  fsm.strict_waypoint_tracking_ = true;
+  fsm.have_odom_ = fsm.have_target_ = fsm.have_trigger_ = true;
+  fsm.exec_state_ = FSM::REPLAN_TRAJ;
+  fsm.wp_id_ = 0;
+  fsm.waypoint_num_ = 1;
+  fsm.wps_ = {Eigen::Vector3d(16.0, 0.0, 2.0)};
+  fsm.end_pt_ = Eigen::Vector3d(16.4, 0.0, 2.0);
+  ros::Time::setNow(ros::Time(100.0));
+  fsm.odom_stamp_ = ros::Time(99.0);
+  fsm.odom_pos_ = fsm.end_pt_;
+  require(!fsm.advanceMissionWaypoint(), "strict replan accepted stale odometry");
+  fsm.odom_stamp_ = ros::Time::now();
+  fsm.odom_pos_.x() = 16.55;
+  require(!fsm.advanceMissionWaypoint(), "adjusted point completion skipped the original waypoint radius");
+  fsm.odom_pos_ = fsm.wps_[0];
+  require(!fsm.advanceMissionWaypoint(), "strict final point was marked complete before reaching its hover position");
+  fsm.scan_segment_tracking_ = true;
+  fsm.scan_entry_ = Eigen::Vector3d(8, 0, 2);
+  require(fsm.scanSectionReached({16.1, 1.4, 2}), "lateral detour failed the leg crossing");
+  require(!fsm.scanSectionReached({15.38, 0, 2}), "stalled leg was counted");
+  require(!fsm.scanSectionReached({16, 8, 2}), "adjacent row counted");
+  require(!fsm.scanSectionReached({16, 0, 3}), "elevated end counted as settled");
+  require(!fsm.scanSectionReached({15.87, 1.76, 2}, 0.15), "stopping at the leading edge left no tracking margin");
+  require(fsm.scanSectionReached({16.12, 1.76, 2}, 0.15), "safe lateral stop was excluded");
+  fsm.scan_segment_tracking_ = false;
+  fsm.end_pt_.x() = 16.1;
+  require(fsm.advanceMissionWaypoint(), "strict replan did not recognize measured arrival");
+  require(fsm.exec_state_ == FSM::WAIT_TARGET && fsm.bridge_goal_completed_, "strict last point kept replanning");
+}
+
 traj_utils::Bspline spline(int id, ros::Time time) {
   traj_utils::Bspline m;
   m.drone_id=id; m.order=3; m.start_time=time; m.traj_id=id;
@@ -148,8 +184,183 @@ void testLevelAvoidance() {
   require((local.position_traj_.evaluateDeBoorT(local.duration_) - fsm.odom_pos_).norm() < 1e-6 &&
           manager.grid_map_->getInflateOccupancy(fsm.odom_pos_) == 0,
           "emergency hold command was not kept at a point before the wall");
+  fsm.scan_segment_tracking_ = true;
+  fsm.target_type_ = ego_planner::EGOReplanFSM::GENERATE_TARGET;
+  fsm.have_odom_ = true;
+  fsm.odom_stamp_ = ros::Time::now();
+  fsm.odom_vel_.setZero();
+  fsm.checkCollisionCallback(ros::TimerEvent());
+  fsm.execFSMCallback(ros::TimerEvent());
+  require(fsm.exec_state_ == ego_planner::EGOReplanFSM::REPLAN_TRAJ && fsm.waypoint_replan_holding_,
+          "stopped scan did not restart planning from measured state");
+  manager.grid_map_->resetBuffer();
+  fsm.start_pt_ = fsm.odom_pos_;
+  require(plan() && !fsm.waypoint_replan_holding_,
+          "planner stayed on the hold trajectory after a route reopened");
   ros::Time::setNow(ros::Time());
   std::cout << "Lateral detour, blocked route, mixed heights, altitude recovery and emergency hold passed"
+            << std::endl;
+}
+
+
+void testHorizontalScanAvoidance()
+{
+  using FSM = ego_planner::EGOReplanFSM;
+  ros::NodeHandle nh("~");
+  nh.setParam("grid_map/resolution", 0.1);
+  nh.setParam("grid_map/map_size_x", 12.0);
+  nh.setParam("grid_map/map_size_y", 6.0);
+  nh.setParam("grid_map/map_size_z", 5.0);
+  nh.setParam("grid_map/ground_height", 0.0);
+  nh.setParam("grid_map/local_update_range_x", 6.0);
+  nh.setParam("grid_map/local_update_range_y", 3.0);
+  nh.setParam("grid_map/local_update_range_z", 5.0);
+  nh.setParam("grid_map/virtual_ceil_height", 4.5);
+  nh.setParam("manager/max_vel", 0.6);
+  nh.setParam("manager/max_acc", 0.5);
+  nh.setParam("manager/control_points_distance", 0.4);
+  nh.setParam("manager/planning_horizon", 3.5);
+  nh.setParam("manager/use_distinctive_trajs", true);
+  nh.setParam("optimization/max_vel", 0.6);
+  nh.setParam("optimization/max_acc", 0.5);
+  nh.setParam("optimization/lambda_smooth", 1.0);
+  nh.setParam("optimization/lambda_collision", 0.5);
+  nh.setParam("optimization/lambda_feasibility", 0.1);
+  nh.setParam("optimization/lambda_fitness", 1.0);
+  nh.setParam("optimization/dist0", 0.5);
+  nh.setParam("optimization/swarm_clearance", 0.5);
+
+  FSM fsm;
+  fsm.visualization_.reset(new ego_planner::PlanningVisualization(nh));
+  fsm.planner_manager_.reset(new ego_planner::EGOPlannerManager);
+  auto &manager = *fsm.planner_manager_;
+  manager.initPlanModules(nh, fsm.visualization_);
+  manager.setDroneIdtoOpt();
+  fsm.bspline_pub_ = nh.advertise<traj_utils::Bspline>("spline", 1);
+  fsm.target_type_ = FSM::GENERATE_TARGET;
+  fsm.strict_waypoint_tracking_ = false;
+  fsm.scan_segment_tracking_ = true;
+  fsm.max_avoidance_altitude_ = 4.0;
+  fsm.have_odom_ = true;
+  fsm.planning_horizen_ = 3.5;
+
+  const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
+  auto &local = manager.local_data_;
+  const auto plan = [&] {
+    fsm.have_new_target_ = true;
+    fsm.odom_stamp_ = ros::Time::now();
+    return fsm.callReboundReplan(true, false);
+  };
+
+  // 1. Takeoff ascent with small negative vertical jitter must not be falsely rejected.
+  const Eigen::Vector3d takeoff(0.05, 0.05, 1.2), mission_start(0.05, 0.05, 2.0);
+  fsm.wps_ = {mission_start};
+  fsm.waypoint_num_ = 1;
+  fsm.wp_id_ = 0;
+  fsm.scan_entry_ = takeoff;
+  fsm.end_pt_ = mission_start;
+  fsm.odom_pos_ = fsm.start_pt_ = takeoff;
+  fsm.odom_vel_ = fsm.start_vel_ = Eigen::Vector3d(0.0, 0.0, -0.04);
+  fsm.start_acc_ = zero;
+  require(manager.planGlobalTraj(takeoff, fsm.start_vel_, zero, mission_start, zero, zero),
+          "ascent reference setup failed");
+  require(plan(), "valid ascent with small vertical jitter was rejected");
+  for (double t = 0.0; t <= local.duration_; t += 0.01)
+  {
+    const double z = local.position_traj_.evaluateDeBoorT(t).z();
+    require(z >= takeoff.z() - 0.05 && z <= fsm.max_avoidance_altitude_ + 1e-3,
+            "ascent spline violated altitude bounds");
+  }
+
+  // 2. Ascent exceeding max_avoidance_altitude must still be rejected.
+  const Eigen::Vector3d too_high(0.05, 0.05, 4.3);
+  fsm.wps_ = {too_high};
+  fsm.end_pt_ = too_high;
+  fsm.odom_vel_ = fsm.start_vel_ = zero;
+  require(manager.planGlobalTraj(takeoff, zero, zero, too_high, zero, zero),
+          "high target reference setup failed");
+  require(!plan(), "ascent above max_avoidance_altitude was accepted");
+
+  // 3. Trunk covering both straight line and lookahead goal: horizontal scan detour must succeed at mission altitude.
+  const Eigen::Vector3d start(0.05, 0.05, 2.05), goal(3.25, 0.05, 2.05);
+  fsm.wps_ = {goal};
+  fsm.waypoint_num_ = 1;
+  fsm.wp_id_ = 0;
+  fsm.scan_entry_ = start;
+  fsm.end_pt_ = goal;
+  fsm.odom_pos_ = fsm.start_pt_ = start;
+  fsm.odom_vel_ = fsm.start_vel_ = fsm.start_acc_ = zero;
+  require(manager.planGlobalTraj(start, zero, zero, goal, zero, zero), "level scan setup failed");
+  // Place a wide trunk cluster blocking the straight corridor and the exact goal point.
+  for (int x = 13; x <= 35; ++x)
+    for (int y = -6; y <= 6; ++y)
+      for (double z = 1.55; z < 2.65; z += 0.1)
+        manager.grid_map_->setOccupied({0.1 * x + 0.05, 0.1 * y + 0.05, z});
+  require(plan(), "horizontal scan failed despite open lateral tracks around blocked target");
+  double max_lateral = 0.0;
+  for (double t = 0.0; t <= local.duration_; t += 0.01)
+  {
+    const Eigen::Vector3d p = local.position_traj_.evaluateDeBoorT(t);
+    require(std::abs(p.z() - start.z()) < 1e-5, "horizontal scan detour left the mission altitude");
+    require(manager.grid_map_->getInflateOccupancy(p) == 0, "horizontal scan detour hit inflated occupancy");
+    max_lateral = std::max(max_lateral, std::abs(p.y()));
+  }
+  require(max_lateral > 0.6, "horizontal scan did not detour laterally around the trunk");
+
+  // 4. Low horizontal wall (open below and above within ceiling) must trigger bounded upward 3D detour
+  //    and return smoothly to mission altitude without dipping below mission_z.
+  manager.grid_map_->resetBuffer();
+  fsm.end_pt_ = goal;
+  fsm.odom_pos_ = fsm.start_pt_ = start;
+  require(manager.planGlobalTraj(start, zero, zero, goal, zero, zero), "low wall setup failed");
+  for (int x = 13; x <= 17; ++x)
+    for (int y = -30; y < 30; ++y)
+      for (double z = 1.65; z < 2.45; z += 0.1)
+        manager.grid_map_->setOccupied({0.1 * x + 0.05, 0.1 * y + 0.05, z});
+  require(plan() && !fsm.executing_horizontal_,
+          "blocked horizontal route did not fall back to bounded upward 3D detour");
+  double peak_z = start.z();
+  for (double t = 0.0; t <= local.duration_; t += 0.01)
+  {
+    const Eigen::Vector3d p = local.position_traj_.evaluateDeBoorT(t);
+    require(p.z() >= start.z() - 0.05 && p.z() <= fsm.max_avoidance_altitude_ + 1e-3,
+            "bounded upward detour dipped below mission altitude or exceeded ceiling");
+    require(manager.grid_map_->getInflateOccupancy(p) == 0, "bounded upward detour hit inflated occupancy");
+    peak_z = std::max(peak_z, p.z());
+  }
+  require(peak_z > 2.45, "bounded upward detour did not climb over the low wall");
+  const double end_z = local.position_traj_.evaluateDeBoorT(local.duration_).z();
+  require(end_z < peak_z - 0.1 && end_z <= goal.z() + 0.5,
+          "bounded upward detour did not descend toward mission altitude after clearing the wall");
+
+  // 5. Elevated state past the obstacle must smoothly descend back to cruise within [cruise, max].
+  manager.grid_map_->resetBuffer();
+  const Eigen::Vector3d elevated_start(0.05, 0.05, 2.85);
+  fsm.odom_pos_ = fsm.start_pt_ = elevated_start;
+  fsm.end_pt_ = goal;
+  require(manager.planGlobalTraj(start, zero, zero, goal, zero, zero), "elevated return setup failed");
+  require(plan() && !fsm.executing_horizontal_, "elevated vehicle failed to plan smooth descent back to cruise");
+  for (double t = 0.0; t <= local.duration_; t += 0.01)
+  {
+    const double z = local.position_traj_.evaluateDeBoorT(t).z();
+    require(z >= goal.z() - 0.05 && z <= fsm.max_avoidance_altitude_ + 1e-3,
+            "smooth return dipped below cruise altitude or exceeded ceiling");
+  }
+  require(std::abs(local.position_traj_.evaluateDeBoorT(local.duration_).z() - goal.z()) < 0.05,
+          "smooth return did not reach mission altitude");
+
+  // 6. Full-height wall exceeding max_avoidance_altitude (even with open space below) must be rejected.
+  manager.grid_map_->resetBuffer();
+  fsm.odom_pos_ = fsm.start_pt_ = start;
+  fsm.end_pt_ = goal;
+  require(manager.planGlobalTraj(start, zero, zero, goal, zero, zero), "tall wall setup failed");
+  for (int x = 13; x <= 17; ++x)
+    for (int y = -30; y < 30; ++y)
+      for (double z = 1.65; z < 4.35; z += 0.1)
+        manager.grid_map_->setOccupied({0.1 * x + 0.05, 0.1 * y + 0.05, z});
+  require(!plan(), "wall taller than max_avoidance_altitude escaped downward or exceeded ceiling");
+
+  std::cout << "Horizontal-first, bounded upward 3D detour, smooth return, ceiling guard and no-dip checks passed"
             << std::endl;
 }
 
@@ -157,6 +368,15 @@ int main(int argc, char **argv) {
   ros::init(argc,argv,"bridge_chain_regression",ros::init_options::NoSigintHandler);
   ros::Time::init();
   try {
+    if (argc > 1 && std::string(argv[1]) == "--horizontal-scan") {
+      testHorizontalScanAvoidance();
+      return 0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--strict-waypoint") {
+      testStrictWaypointArrivalDuringReplan();
+      std::cout << "Strict waypoint arrival during replan passed" << std::endl;
+      return 0;
+    }
     if (argc > 1 && std::string(argv[1]) == "--level-avoidance") {
       testLevelAvoidance();
       return 0;

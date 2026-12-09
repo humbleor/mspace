@@ -19,7 +19,6 @@
 │   │   ├── forest_lio/             # 数据准备、传感器与轻量闭环
 │   │   └── px4_forest/             # PX4/Gazebo 物理闭环
 │   └── artifacts/
-│       ├── public/cylinder_forest/ # 随仓库提供的合成圆柱林输入
 │       ├── forest_lio/             # 本地地图、覆盖、场景及离线结果
 │       └── px4_forest/
 │           ├── PX4-Autopilot/      # 隔离的 PX4 源码与构建
@@ -29,7 +28,7 @@
 └── ws_livox/                       # 已构建的 Livox 驱动工作区
 ```
 
-`artifacts/` 默认由 Git 忽略。仓库只提供 [合成圆柱林输入](../artifacts/public/cylinder_forest/)：由平地和 12 根圆柱生成的 XYZ 点云、碰撞几何、场景和双机配置，约 2.7 MiB。真实林区 PCD、原始及模板 bag、覆盖文件、实测轨迹、日志和构建缓存均留在本地。Mid-360 模板 bag 需自行准备，默认放在 `~/bagfiles/`。
+`artifacts/` 默认由 Git 忽略。Mid-360 模板 bag 需自行准备，默认放在 `~/data/`。
 
 ## 2. 环境与构建
 
@@ -62,6 +61,14 @@ PX4 源目录不同可设置 `PX4_SOURCE`；Livox 工作区不同可设置 `LIVO
 
 已有有效场景、地图和覆盖文件时可跳过。首次使用或更换森林数据时，需要先完成 bag 审计、Fast-LIO2 回放、覆盖分析和场景生成。
 
+场景准备入口一次接收一个 bag，仓库的合并脚本会按消息时间排序，保留原始文件。
+
+```bash
+python3 Scripts/merge_bags.py \
+  -o ~/data/flight_20261129-132024_merged.bag \
+  ~/data/flight_20261129-132024_*.bag
+```
+
 使用 [prepare_scene.sh](prepare_scene.sh) 一键完成四步，脚本自动加载 ROS、Livox 和项目环境；任何一步失败即停止，并拒绝覆盖非空输出目录：
 
 ```bash
@@ -83,7 +90,7 @@ bash Simulation/prepare_scene.sh --bag "$BAG" --output "$DATA"
 
 这些窗口来自既有实验选择，不会自动识别飞行阶段。可通过同名参数调整，`--rate` 控制回放倍速（默认 0.5）；全部选项见 `bash Simulation/prepare_scene.sh --help`。
 
-场景文件引用生成的地图和覆盖文件，移动数据时需同步核对路径。换 bag 还需核对话题与坐标；PX4 传感器模板仍使用示例 bag 的固定话题和 40～120 秒窗口。详细工具用法见 [森林数据与 LIO 说明](forest_lio/README.md)。
+场景文件引用生成的地图和覆盖文件，移动数据时需同步核对路径。换 bag 还需核对话题与坐标；PX4 传感器模板默认取模板 bag 的 `/livox/lidar_192_168_2_181` 话题和 40～120 秒窗口，其他话题后缀用 `--template-topic` 指定，并可用 `--template-window START END` 改窗口（真实飞行常见 `/uav1/livox/lidar_192_168_2_174`）。详细工具用法见 [森林数据与 LIO 说明](forest_lio/README.md)。
 
 ## 4. 启动仿真
 
@@ -126,7 +133,7 @@ bash Simulation/start.sh full --headless # 无窗口运行，使用默认场景
 bash Simulation/start.sh --help          # 查看全部选项
 ```
 
-`--scene`、`--template-bag` 可用于指定森林数据，`--speed` 调整倍速，`--output` 指定新的空输出目录。完整网格配置见 [grid_route.json](px4_forest/config/grid_route.json)。建议先通过短程和小网格，再运行完整任务。
+`--scene`、`--template-bag`、`--template-topic`、`--template-window` 可用于指定森林数据，`--speed` 调整倍速，`--output` 指定新的空输出目录。完整网格配置见 [grid_route.json](px4_forest/config/grid_route.json)。建议先通过短程和小网格，再运行完整任务。
 
 完整历史测试需要本地 `tests/` 目录；仓库随代码提供的 PX4 检查，可在加载 ROS 和项目环境后用 `python3 Simulation/run.py px4 test` 运行。
 
@@ -141,15 +148,6 @@ bash Simulation/start.sh swarm --fleet Simulation/px4_forest/config/fleet_two.js
 ```
 
 加 `--use-bridge` 可使用 TCP 前驱链与 UDP 单机轨迹，不加则走 ROS 直连。每次运行的端口写入 `manifest.json`。
-
-不使用真实林区地图时，可改用仓库内的合成圆柱林做双机检查。仍需将 `BAG` 指向兼容的本地扫描模板：
-
-```bash
-FIXTURE=artifacts/public/cylinder_forest
-bash Simulation/start.sh swarm --fleet "$FIXTURE/fleet.json" \
-  --scene "$FIXTURE/scene.json" --forest-geometry "$FIXTURE/geometry.json" \
-  --template-bag "$BAG" --output "artifacts/px4_forest/cylinder_$(date +%Y%m%d_%H%M%S)"
-```
 
 `--use-bridge` 用于 forest 阶段；hover 不启动 EGO，传入该组合会报错。桥只承载轨迹，状态/readiness 等仍使用本次共享 ROS Master 下的话题。
 

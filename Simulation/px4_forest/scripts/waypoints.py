@@ -65,3 +65,35 @@ def generate_wps(config):
 def load_wps(path):
     config = json.loads(Path(path).read_text())
     return config, generate_wps(config)
+
+
+def scan_section_reached(begin, end, position, final=True, ceiling=4.0, first=False, inset=0.0):
+    """Cross the finite end section in the planning frame (same geometry as EGO)."""
+    begin, end, position = map(np.asarray, (begin, end, position))
+    delta = (end - begin)[:2]
+    offset = (position - end)[:2]
+    length = np.linalg.norm(delta)
+    dz = position[2] - end[2]
+    if dz < -0.35 + inset or position[2] > ceiling:
+        return False
+    if (final or abs(end[2] - begin[2]) >= 1e-4) and dz > 0.35 - inset:
+        return False
+    if length < 1e-4 or (first and length < 0.2):
+        return np.linalg.norm(offset) <= 2.0 - inset
+    direction = delta / length
+    along = np.dot(offset, direction)
+    return (inset - min(0.15, 0.1 * length) <= along <= 1.0 - inset and
+            np.linalg.norm(offset - along * direction) <= 2.0 - inset)
+
+
+def ordered_scan_sections(rows, goals, trigger_stamp, ceiling=4.0):
+    crossings = []
+    i = 1
+    for row in rows:
+        if i >= len(goals):
+            break
+        if row[0] >= trigger_stamp and scan_section_reached(
+                goals[i-1], goals[i], row[1:4], final=i == len(goals)-1, ceiling=ceiling, first=i == 1):
+            crossings.append({"leg": i, "stamp": float(row[0]), "position": row[1:4].tolist()})
+            i += 1
+    return {"complete": i == len(goals), "crossings": crossings, "total": len(goals)-1}

@@ -147,6 +147,19 @@ def parser():
         default=Path.home() / "bagfiles/yxb_20260208-104116.bag",
     )
     ap.add_argument(
+        "--template-topic",
+        default="/livox/lidar_192_168_2_181",
+        help="Livox CustomMsg topic inside --template-bag used for scan patterns",
+    )
+    ap.add_argument(
+        "--template-window",
+        nargs=2,
+        type=float,
+        default=(40.0, 120.0),
+        metavar=("START", "END"),
+        help="Seconds after template bag start to sample scan patterns from",
+    )
+    ap.add_argument(
         "--px4", type=Path, default=ROOT / "artifacts/px4_forest/PX4-Autopilot"
     )
     ap.add_argument("--duration", type=float, default=120.0)
@@ -413,7 +426,11 @@ def main(argv=None):
                 renderer = BVHRenderer(local_map, threads=a.render_threads)
             with startup.stage('Read Mid-360 scan templates'):
                 templates = templates_from_bag(
-                    a.template_bag, "/livox/lidar_192_168_2_181", 24, 0.1, window=(40, 120)
+                    a.template_bag,
+                    a.template_topic,
+                    24,
+                    0.1,
+                    window=tuple(a.template_window),
                 )
             cfg = yaml.safe_load(
                 (ROOT / "Modules/fast_lio2/config/mid360.yaml").read_text()

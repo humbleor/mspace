@@ -19,6 +19,10 @@ Options for flight modes (relative paths use the project root):
   --speed NUMBER        Simulation speed factor (default 0.5).
   --duration SECONDS    Simulation-time limit (mode-dependent default).
   --template-bag PATH   Mid-360 bag used for scanning patterns.
+  --template-topic NAME Livox CustomMsg topic inside the template bag (default
+                        /livox/lidar_192_168_2_181).
+  --template-window A B Seconds after template bag start used for scan patterns
+                        (default 40 120).
   --waypoints PATH      Custom grid JSON for full/small modes.
   --instance ID         Isolated PX4 instance (default 20).
   --body-radius METRES  Proxy mode body sphere (default 0.4).
@@ -50,6 +54,7 @@ case "$mode" in full|small|short|hover|swarm|test|build) ;; *) usage; die "Unkno
 scene="$PROJECT_ROOT/artifacts/forest_lio/route_125_155.json"
 bag="$HOME/bagfiles/yxb_20260208-104116.bag"
 speed=.5; duration=""; output=""; waypoints=""; instance=20; gui=both; keep_open=1; dry_run=0
+template_topic=/livox/lidar_192_168_2_181; template_window=(40 120)
 body_radius=.4; obstacle_radius=.2; max_truth_gap=.05
 collision_model=ego
 forest_geometry=""; tree_collision=1; keep_contact_open=0
@@ -72,6 +77,11 @@ while [[ $# -gt 0 ]]; do
     --speed) need_value "$@"; speed="$2"; shift 2 ;;
     --duration) need_value "$@"; duration="$2"; shift 2 ;;
     --template-bag) need_value "$@"; bag="$2"; shift 2 ;;
+    --template-topic) need_value "$@"; template_topic="$2"; shift 2 ;;
+    --template-window)
+      need_value "$@"
+      [[ $# -ge 3 && -n "$3" ]] || die "--template-window needs two values"
+      template_window=("$2" "$3"); shift 3 ;;
     --waypoints) need_value "$@"; waypoints="$2"; shift 2 ;;
     --instance) need_value "$@"; instance="$2"; shift 2 ;;
     --body-radius) need_value "$@"; body_radius="$2"; shift 2 ;;
@@ -156,7 +166,7 @@ if [[ -e "$output" ]]; then
 fi
 command=(python3 "$PROJECT_ROOT/Simulation/run.py" px4 run --stage "$stage" --output "$output"
          --duration "$duration" --speed "$speed" --instance "$instance" --gui "$gui")
-if [[ "$stage" == forest ]]; then command+=(--world-frame --scene "$scene" --template-bag "$bag" --collision-model "$collision_model" --body-radius "$body_radius" --obstacle-radius "$obstacle_radius" --max-truth-gap "$max_truth_gap" "${mission[@]}"); fi
+if [[ "$stage" == forest ]]; then command+=(--world-frame --scene "$scene" --template-bag "$bag" --template-topic "$template_topic" --template-window "${template_window[@]}" --collision-model "$collision_model" --body-radius "$body_radius" --obstacle-radius "$obstacle_radius" --max-truth-gap "$max_truth_gap" "${mission[@]}"); fi
 if [[ -n "$forest_geometry" ]]; then command+=(--forest-geometry "$forest_geometry"); fi
 if [[ -n "$trunk_params" ]]; then
   command+=(--trunk-params "$trunk_params" --trunk-z-offset "$trunk_z_offset"

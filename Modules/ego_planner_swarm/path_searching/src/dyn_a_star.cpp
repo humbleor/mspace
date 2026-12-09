@@ -120,7 +120,8 @@ bool AStar::ConvertToIndexAndAdjustStartEndPoints(Vector3d start_pt, Vector3d en
     return true;
 }
 
-bool AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_pt, bool horizontal)
+bool AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_pt,
+                        bool horizontal, double min_z, double max_z)
 {
     const int z_step = horizontal ? 0 : 1;
     if (horizontal) start_pt.z() = end_pt.z();
@@ -210,7 +211,13 @@ bool AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_
                         continue; //in closed set.
                     }
 
-                    if (checkOccupancy(Index2Coord(neighborPtr->index)))
+                    const Vector3d neighbor_coord = Index2Coord(neighborPtr->index);
+                    if (!horizontal && (neighbor_coord.z() < min_z - 1e-4 || neighbor_coord.z() > max_z + 1e-4))
+                    {
+                        continue;
+                    }
+
+                    if (checkOccupancy(neighbor_coord))
                     {
                         continue;
                     }

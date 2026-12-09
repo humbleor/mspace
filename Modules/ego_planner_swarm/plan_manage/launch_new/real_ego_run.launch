@@ -13,6 +13,8 @@
   <arg name="step_X" default="5.0"/>
   <arg name="step_Y" default="5.0"/>
   <arg name="step_Z" default="2.0"/>
+  <arg name="max_avoidance_altitude" default="4.0"/>
+  <arg name="virtual_ceil_height" default="4.5"/>
   <!-- size of map, change the size inflate x, y, z according to your application -->
   <arg name="map_size_x" value="200.0"/>
   <arg name="map_size_y" value="200.0"/>
@@ -48,6 +50,8 @@
     <arg name="step_X" value="$(arg step_X)"/>
     <arg name="step_Y" value="$(arg step_Y)"/>
     <arg name="step_Z" value="$(arg step_Z)"/>
+    <arg name="max_avoidance_altitude" value="$(arg max_avoidance_altitude)"/>
+    <arg name="virtual_ceil_height" value="$(arg virtual_ceil_height)"/>
 
     <!-- waypointDistribution flag 0:水平遍历fly, 1表示垂直fly, 2表示螺旋式fly,针对单颗树木-->
     <arg name="waypointDistriFlag" value="0"/>

@@ -209,6 +209,11 @@ namespace ego_planner
             {
               Eigen::Vector3d base_pt_temp = base_pt_reverse + l * base_vec_reverse;
               //cout << base_pt_temp.transpose() << endl;
+              if (!withinAltitudeBounds(base_pt_temp))
+              {
+                l = l_upbound + RESOLUTION;
+                break;
+              }
               if (!grid_map_->getInflateOccupancy(base_pt_temp))
               {
                 RichInfoSegs[i].second.base_point[j][0] = base_pt_temp;
@@ -218,7 +223,7 @@ namespace ego_planner
             }
             if (l > l_upbound)
             {
-              ROS_WARN("Can't find the new base points at the opposite within the threshold. i=%d, j=%d", i, j);
+              ROS_WARN_THROTTLE(1.0, "Can't find the new base points at the opposite within the threshold. i=%d, j=%d", i, j);
 
               segments.erase(segments.begin() + i);
               RichInfoSegs.erase(RichInfoSegs.begin() + i);
@@ -228,15 +233,19 @@ namespace ego_planner
               goto exit_multi_loop3; // break "for (int j = 0; j < RichInfoSegs[i].first.size; j++)"
             }
           }
-          else if ((base_pt_reverse - RichInfoSegs[i].first.points.col(j)).norm() >= RESOLUTION) // Unnecessary to search.
+          else if (withinAltitudeBounds(base_pt_reverse) &&
+                   (base_pt_reverse - RichInfoSegs[i].first.points.col(j)).norm() >= RESOLUTION) // Unnecessary to search.
           {
             RichInfoSegs[i].second.base_point[j][0] = base_pt_reverse;
             RichInfoSegs[i].second.direction[j][0] = base_vec_reverse;
           }
           else
           {
-            ROS_WARN("base_point and control point are too close!");
-            cout << "base_point=" << RichInfoSegs[i].first.base_point[j][0].transpose() << " control point=" << RichInfoSegs[i].first.points.col(j).transpose() << endl;
+            if (withinAltitudeBounds(base_pt_reverse))
+            {
+              ROS_WARN("base_point and control point are too close!");
+              cout << "base_point=" << RichInfoSegs[i].first.base_point[j][0].transpose() << " control point=" << RichInfoSegs[i].first.points.col(j).transpose() << endl;
+            }
 
             segments.erase(segments.begin() + i);
             RichInfoSegs.erase(RichInfoSegs.begin() + i);
@@ -284,6 +293,11 @@ namespace ego_planner
           {
             Eigen::Vector3d base_pt_temp = base_pt_reverse + l * base_vec_reverse;
             //cout << base_pt_temp.transpose() << endl;
+            if (!withinAltitudeBounds(base_pt_temp))
+            {
+              l = l_upbound + RESOLUTION;
+              break;
+            }
             if (!grid_map_->getInflateOccupancy(base_pt_temp))
             {
               RichInfoSegs[i].second.base_point[0][0] = base_pt_temp;
@@ -293,7 +307,7 @@ namespace ego_planner
           }
           if (l > l_upbound)
           {
-            ROS_WARN("Can't find the new base points at the opposite within the threshold, 2. i=%d", i);
+            ROS_WARN_THROTTLE(1.0, "Can't find the new base points at the opposite within the threshold, 2. i=%d", i);
 
             segments.erase(segments.begin() + i);
             RichInfoSegs.erase(RichInfoSegs.begin() + i);
@@ -301,15 +315,19 @@ namespace ego_planner
             i--;
           }
         }
-        else if ((base_pt_reverse - RichInfoSegs[i].first.points.col(0)).norm() >= RESOLUTION) // Unnecessary to search.
+        else if (withinAltitudeBounds(base_pt_reverse) &&
+                 (base_pt_reverse - RichInfoSegs[i].first.points.col(0)).norm() >= RESOLUTION) // Unnecessary to search.
         {
           RichInfoSegs[i].second.base_point[0][0] = base_pt_reverse;
           RichInfoSegs[i].second.direction[0][0] = base_vec_reverse;
         }
         else
         {
-          ROS_WARN("base_point and control point are too close!, 2");
-          cout << "base_point=" << RichInfoSegs[i].first.base_point[0][0].transpose() << " control point=" << RichInfoSegs[i].first.points.col(0).transpose() << endl;
+          if (withinAltitudeBounds(base_pt_reverse))
+          {
+            ROS_WARN("base_point and control point are too close!, 2");
+            cout << "base_point=" << RichInfoSegs[i].first.base_point[0][0].transpose() << " control point=" << RichInfoSegs[i].first.points.col(0).transpose() << endl;
+          }
 
           segments.erase(segments.begin() + i);
           RichInfoSegs.erase(RichInfoSegs.begin() + i);
@@ -433,7 +451,7 @@ namespace ego_planner
   bool BsplineOptimizer::searchObstacleDetour(Eigen::Vector3d start, Eigen::Vector3d end)
   {
     if (horizontal_planning_) end.z() = local_target_pt_.z();
-    return a_star_->AstarSearch(0.1, start, end, horizontal_planning_);
+    return a_star_->AstarSearch(0.1, start, end, horizontal_planning_, min_altitude_, max_altitude_);
   }
 
   bool BsplineOptimizer::horizontalTrajectoryClear(UniformBspline &traj) const
@@ -473,7 +491,7 @@ namespace ego_planner
     bool occ, last_occ = false;
     bool flag_got_start = false, flag_got_end = false, flag_got_end_maybe = false;
     int i_end = static_cast<int>(init_points.cols()) - order_;
-    if (!horizontal_planning_) i_end -= (i_end - order_) / 3;
+    if (!horizontal_planning_ && !hasAltitudeBounds()) i_end -= (i_end - order_) / 3;
     for (int i = order_; i <= i_end; ++i)
     {
       //cout << " *" << i-1 << "*" ;
@@ -547,9 +565,11 @@ namespace ego_planner
       }
       else
       {
-        if (flag_first_init) horizontal_search_failed_ = horizontal_planning_;
+        if (flag_first_init) horizontal_search_failed_ = horizontal_planning_ || hasAltitudeBounds();
         if (horizontal_planning_)
           ROS_WARN_THROTTLE(1.0, "No lateral detour found at the mission altitude.");
+        else if (hasAltitudeBounds())
+          ROS_WARN_THROTTLE(1.0, "No bounded 3D detour found within [%.2f, %.2f].", min_altitude_, max_altitude_);
         else
           ROS_ERROR("a star error, force return!");
         vector<std::pair<int, int>> blank_ret;
@@ -1233,7 +1253,7 @@ namespace ego_planner
     int in_id, out_id;
     vector<std::pair<int, int>> segment_ids;
     bool flag_new_obs_valid = false;
-    int i_end = horizontal_planning_ ? end_idx : end_idx - (end_idx - order_) / 3;
+    int i_end = (horizontal_planning_ || hasAltitudeBounds()) ? end_idx : end_idx - (end_idx - order_) / 3;
     for (int i = order_ - 1; i <= i_end; ++i)
     {
 
@@ -1285,7 +1305,12 @@ namespace ego_planner
         }
         if (j >= cps_.size) // fail to get the obs free point
         {
-          ROS_WARN("WARN! terminal point of the current trajectory is in obstacle, skip this planning.");
+          const auto blocked = cps_.points.col(i);
+          const auto tail = cps_.points.col(cps_.size - 1);
+          ROS_WARN_THROTTLE(1.0, "No free control point after blocked point %d [%f, %f, %f]; "
+                                 "tail [%f, %f, %f], local target [%f, %f, %f].",
+                            i, blocked.x(), blocked.y(), blocked.z(), tail.x(), tail.y(), tail.z(),
+                            local_target_pt_.x(), local_target_pt_.y(), local_target_pt_.z());
 
           force_stop_type_ = STOP_FOR_ERROR;
           return false;
@@ -1310,7 +1335,7 @@ namespace ego_planner
         }
         else
         {
-          if (horizontal_planning_)
+          if (horizontal_planning_ || hasAltitudeBounds())
           {
             force_stop_type_ = STOP_FOR_ERROR;
             return false;
@@ -1604,7 +1629,7 @@ namespace ego_planner
           flag_occ = true;
 #endif
 
-        if (horizontal_planning_ && !flag_occ) flag_occ = !horizontalTrajectoryClear(traj);
+        if ((horizontal_planning_ || hasAltitudeBounds()) && !flag_occ) flag_occ = !horizontalTrajectoryClear(traj);
 
         if (!flag_occ)
         {
@@ -1698,7 +1723,7 @@ namespace ego_planner
         }
       }
 
-      if (horizontal_planning_ && flag_safe) flag_safe = horizontalTrajectoryClear(traj);
+      if ((horizontal_planning_ || hasAltitudeBounds()) && flag_safe) flag_safe = horizontalTrajectoryClear(traj);
       if (!flag_safe)
         lambda4_ *= 2;
 
@@ -1710,6 +1735,29 @@ namespace ego_planner
     //cout << "iter_num_=" << iter_num_ << endl;
 
     return flag_safe;
+  }
+
+  void BsplineOptimizer::calcAltitudeBoundCost(const Eigen::MatrixXd &q, double &cost, Eigen::MatrixXd &gradient) const
+  {
+    cost = 0.0;
+    if (horizontal_planning_ || !hasAltitudeBounds()) return;
+    constexpr double kWeight = 50.0;
+    for (int i = order_; i < q.cols(); ++i)
+    {
+      const double z = q(2, i);
+      if (z < min_altitude_)
+      {
+        const double diff = min_altitude_ - z;
+        cost += kWeight * diff * diff;
+        gradient(2, i) += -2.0 * kWeight * diff;
+      }
+      else if (z > max_altitude_)
+      {
+        const double diff = z - max_altitude_;
+        cost += kWeight * diff * diff;
+        gradient(2, i) += 2.0 * kWeight * diff;
+      }
+    }
   }
 
   void BsplineOptimizer::combineCostRebound(const double *x, double *grad, double &f_combine, const int n)
@@ -1724,7 +1772,7 @@ namespace ego_planner
         Eigen::Map<const Eigen::MatrixXd>(x, axes, n / axes);
 
     /* ---------- evaluate cost and gradient ---------- */
-    double f_smoothness, f_distance, f_feasibility /*, f_mov_objs*/, f_swarm, f_terminal;
+    double f_smoothness, f_distance, f_feasibility /*, f_mov_objs*/, f_swarm, f_terminal, f_altitude;
 
     Eigen::MatrixXd g_smoothness = Eigen::MatrixXd::Zero(3, cps_.size);
     Eigen::MatrixXd g_distance = Eigen::MatrixXd::Zero(3, cps_.size);
@@ -1732,6 +1780,7 @@ namespace ego_planner
     // Eigen::MatrixXd g_mov_objs = Eigen::MatrixXd::Zero(3, cps_.size);
     Eigen::MatrixXd g_swarm = Eigen::MatrixXd::Zero(3, cps_.size);
     Eigen::MatrixXd g_terminal = Eigen::MatrixXd::Zero(3, cps_.size);
+    Eigen::MatrixXd g_altitude = Eigen::MatrixXd::Zero(3, cps_.size);
 
     calcSmoothnessCost(cps_.points, f_smoothness, g_smoothness);
     calcDistanceCostRebound(cps_.points, f_distance, g_distance, iter_num_, f_smoothness);
@@ -1739,12 +1788,13 @@ namespace ego_planner
     // calcMovingObjCost(cps_.points, f_mov_objs, g_mov_objs);
     calcSwarmCost(cps_.points, f_swarm, g_swarm);
     calcTerminalCost(cps_.points, f_terminal, g_terminal);
+    calcAltitudeBoundCost(cps_.points, f_altitude, g_altitude);
 
-    f_combine = lambda1_ * f_smoothness + new_lambda2_ * f_distance + lambda3_ * f_feasibility + new_lambda2_ * f_swarm + lambda2_ * f_terminal;
+    f_combine = lambda1_ * f_smoothness + new_lambda2_ * f_distance + lambda3_ * f_feasibility + new_lambda2_ * f_swarm + lambda2_ * f_terminal + f_altitude;
     //f_combine = lambda1_ * f_smoothness + new_lambda2_ * f_distance + lambda3_ * f_feasibility + new_lambda2_ * f_mov_objs;
     //printf("origin %f %f %f %f\n", f_smoothness, f_distance, f_feasibility, f_combine);
 
-    Eigen::MatrixXd grad_3D = lambda1_ * g_smoothness + new_lambda2_ * g_distance + lambda3_ * g_feasibility + new_lambda2_ * g_swarm + lambda2_ * g_terminal;
+    Eigen::MatrixXd grad_3D = lambda1_ * g_smoothness + new_lambda2_ * g_distance + lambda3_ * g_feasibility + new_lambda2_ * g_swarm + lambda2_ * g_terminal + g_altitude;
     //Eigen::MatrixXd grad_3D = lambda1_ * g_smoothness + new_lambda2_ * g_distance + lambda3_ * g_feasibility + new_lambda2_ * g_mov_objs;
     Eigen::Map<Eigen::MatrixXd>(grad, axes, n / axes) =
         grad_3D.block(0, order_, axes, n / axes);
@@ -1758,12 +1808,13 @@ namespace ego_planner
         Eigen::Map<const Eigen::MatrixXd>(x, axes, n / axes);
 
     /* ---------- evaluate cost and gradient ---------- */
-    double f_smoothness, f_fitness, f_feasibility, f_swarm;
+    double f_smoothness, f_fitness, f_feasibility, f_swarm, f_altitude;
 
     Eigen::MatrixXd g_smoothness = Eigen::MatrixXd::Zero(3, cps_.points.cols());
     Eigen::MatrixXd g_fitness = Eigen::MatrixXd::Zero(3, cps_.points.cols());
     Eigen::MatrixXd g_feasibility = Eigen::MatrixXd::Zero(3, cps_.points.cols());
     Eigen::MatrixXd g_swarm = Eigen::MatrixXd::Zero(3, cps_.points.cols());
+    Eigen::MatrixXd g_altitude = Eigen::MatrixXd::Zero(3, cps_.points.cols());
 
     //time_satrt = ros::Time::now();
 
@@ -1771,12 +1822,13 @@ namespace ego_planner
     calcFitnessCost(cps_.points, f_fitness, g_fitness);
     calcFeasibilityCost(cps_.points, f_feasibility, g_feasibility);
     calcSwarmCost(cps_.points, f_swarm, g_swarm);
+    calcAltitudeBoundCost(cps_.points, f_altitude, g_altitude);
 
     /* ---------- convert to solver format...---------- */
-    f_combine = lambda1_ * f_smoothness + lambda4_ * f_fitness + lambda3_ * f_feasibility + new_lambda2_ * f_swarm;
+    f_combine = lambda1_ * f_smoothness + lambda4_ * f_fitness + lambda3_ * f_feasibility + new_lambda2_ * f_swarm + f_altitude;
     // printf("origin %f %f %f %f\n", f_smoothness, f_fitness, f_feasibility, f_combine);
 
-    Eigen::MatrixXd grad_3D = lambda1_ * g_smoothness + lambda4_ * g_fitness + lambda3_ * g_feasibility + new_lambda2_ * g_swarm;
+    Eigen::MatrixXd grad_3D = lambda1_ * g_smoothness + lambda4_ * g_fitness + lambda3_ * g_feasibility + new_lambda2_ * g_swarm + g_altitude;
     Eigen::Map<Eigen::MatrixXd>(grad, axes, n / axes) =
         grad_3D.block(0, order_, axes, n / axes);
   }

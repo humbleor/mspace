@@ -111,6 +111,7 @@ def prepare_modules(
     simulation_speed=None,
     trunk_dump=None,
     tree_drift_shadow=False,
+    scan_segments=False,
 ):
     """Bind Modules templates; world_frame enables the per-UAV swarm_frame_adapter path."""
     root, out = Path(root), Path(out)
@@ -272,6 +273,13 @@ def prepare_modules(
             e.set("value", overrides[e.get("name")])
     # SITL uses the existing hardware/RC trigger gate: do not start a
     # trajectory before the module controller has completed takeoff.
+    scan_segments = bool(scan_segments or grid and grid.get("waypointDistriFlag", 0) == 0)
+    strict = not grid and not scan_segments
+    ET.SubElement(
+        planner.getroot(), "param",
+        name=f"/uav_{uav_id}_ego_planner_node/fsm/scan_segment_tracking",
+        value=str(scan_segments).lower(), type="bool",
+    )
     ET.SubElement(
         planner.getroot(),
         "param",
@@ -283,7 +291,7 @@ def prepare_modules(
         planner.getroot(),
         "param",
         name=f"/uav_{uav_id}_ego_planner_node/fsm/strict_waypoint_tracking",
-        value=str(not grid).lower(),
+        value=str(strict).lower(),
         type="bool",
     )
     if not grid:
@@ -338,7 +346,7 @@ def prepare_modules(
             else {}
         ),
         "overrides": dict(
-            overrides, realworld_experiment=True, mission_gate=True, strict_waypoint_tracking=not grid
+            overrides, realworld_experiment=True, mission_gate=True, strict_waypoint_tracking=strict, scan_segment_tracking=scan_segments
         ),
         "algorithms_modified": True,
         "simulation_map_layout": layout,

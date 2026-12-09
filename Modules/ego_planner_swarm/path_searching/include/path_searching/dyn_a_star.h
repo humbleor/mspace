@@ -2,6 +2,7 @@
 #define _DYN_A_STAR_H_
 
 #include <iostream>
+#include <limits>
 #include <ros/ros.h>
 #include <ros/console.h>
 #include <Eigen/Eigen>
@@ -85,7 +86,9 @@ public:
 	void initGridMap(GridMap::Ptr occ_map, const Eigen::Vector3i pool_size);
 
 	bool AstarSearch(const double step_size, Eigen::Vector3d start_pt, Eigen::Vector3d end_pt,
-	                 bool horizontal = false);
+	                 bool horizontal = false,
+	                 double min_z = -std::numeric_limits<double>::infinity(),
+	                 double max_z = std::numeric_limits<double>::infinity());
 
 	std::vector<Eigen::Vector3d> getPath();
 };

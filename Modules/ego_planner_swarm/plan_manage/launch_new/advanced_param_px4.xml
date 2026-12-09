@@ -46,6 +46,8 @@
   <arg name="stepZ_rotate"/>
   <arg name="waypointDistriFlag"/>
   <arg name="grid_direction" default="0"/>
+  <arg name="max_avoidance_altitude" default="4.0"/>
+  <arg name="virtual_ceil_height" default="4.5"/>
 
   <!-- main node -->
   <node pkg="ego_planner" name="uav_$(arg uav_id)_ego_planner_node" type="ego_planner_node" output="screen" required="true">
@@ -90,6 +92,7 @@
     <param name="fsm/stepZ_rotate" value="$(arg stepZ_rotate)" type="double"/>
     <param name="fsm/waypointDistriFlag" value="$(arg waypointDistriFlag)" type="int"/>
     <param name="fsm/grid_direction" value="$(arg grid_direction)" type="int"/> 
+    <param name="fsm/max_avoidance_altitude" value="$(arg max_avoidance_altitude)" type="double"/>
 
     <param name="grid_map/resolution"      value="0.10" /> 
     <param name="grid_map/map_size_x"   value="$(arg map_size_x_)" /> 
@@ -123,7 +126,7 @@
     <param name="grid_map/min_ray_length" value="0.1"/>
     <param name="grid_map/max_ray_length" value="4.5"/>
 
-    <param name="grid_map/virtual_ceil_height"   value="3.5"/>
+    <param name="grid_map/virtual_ceil_height"   value="$(arg virtual_ceil_height)"/>
     <param name="grid_map/visualization_truncate_height"   value="20.0"/>
     <param name="grid_map/show_occ_time"  value="false"/>
     <param name="grid_map/pose_type"     value="2"/>  

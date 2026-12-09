@@ -6,14 +6,14 @@ PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 usage() {
   cat <<'HELP'
 Usage: bash Simulation/prepare_scene.sh [options]
-  --bag PATH          Input Mid-360 bag (default: ~/bagfiles/yxb_20260208-104116.bag).
+  --bag PATH          Input Mid-360 bag (default: ~/data/flight_20261129-132024_merged.bag).
   --output PATH       New or empty output directory (default: unique artifacts/forest_lio/scene_*).
   --duration SECONDS  Replay duration from first raw sensor record (default: 192.8).
   --rate NUMBER       Bag playback rate (default: 0.5).
   --map-window A B    Map/capture interval from bag start, seconds (default: 40 195).
   --window A B        Reference route interval from bag start, seconds (default: 125 155).
   -h, --help          Show help without loading ROS.
-Defaults are specific to yxb_20260208-104116.bag; review windows/topics for other data.
+Review --duration, --map-window, --window and topics when changing input bags.
 Relative paths refer to the project root.
 Environment: ROS_SETUP, LIVOX_WORKSPACE.
 HELP
@@ -27,7 +27,7 @@ need_values() {
         [[ -n "$value" && "$value" != --* ]] || die "$1 needs $count value(s)"
     done
 }
-bag="$HOME/bagfiles/yxb_20260208-104116.bag"
+bag="$HOME/data/flight_20261129-132024_merged.bag"
 output=""
 duration=192.8
 rate=.5

@@ -140,6 +140,8 @@ CHECK_ONLY=1 ./topiclistOS0.sh   # 先看会录哪些话题，不写文件
 
 回放注意：world 模式录出的 bag 里 frame 是 `uavX/lio_init` / `uavX/fcu_local`，要用 `enable_world_frame:=true` 的 launch 回放。
 
+**Fast-LIO2 点云保存配置（`pcd_save_en`）：** [Modules/fast_lio2/config/mid360.yaml](Modules/fast_lio2/config/mid360.yaml) 中默认将 `pcd_save/pcd_save_en` 设为 `false`。实时飞行或长程仿真时若开启 `pcd_save_en: true` 且 `interval: -1`，Fast-LIO2 会在建图主线程持续向单个内存点云无限追加历史帧，不仅占用数百 MB 以上内存，还会在数组扩容拷贝时阻塞单线程主循环超过 `0.5s`，导致高频 LIO 里程计短暂断流并触发 `swarm_frame_adapter` 超时失效（同类配置如 `ouster128.yaml` 长程飞行时也应注意关闭或分段保存）。**仅在使用录制 bag 进行离线建图导出 PCD 时，再将 `pcd_save_en` 改回 `true`**（`Simulation/prepare_scene.sh` 离线回放流程会自动通过启动参数控制保存，不受该默认值影响）。
+
 ## 7. 森林传感器与导航闭环仿真
 
 仿真工具统一位于 [Simulation](Simulation/README.md)，通过 `python3 Simulation/run.py` 提供以下流程：

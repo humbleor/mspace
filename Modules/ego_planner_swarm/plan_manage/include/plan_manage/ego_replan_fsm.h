@@ -59,7 +59,7 @@ namespace ego_planner
     traj_utils::MultiBsplines multi_bspline_msgs_buf_;
 
     /* parameters */
-    int target_type_; // 1 mannual select, 2 hard code
+    int target_type_ = MANUAL_TARGET; // 1 mannual select, 2 hard code
     double no_replan_thresh_, replan_thresh_;
     double waypoints_[300][3];
     int waypoint_num_, wp_id_;
@@ -74,7 +74,7 @@ namespace ego_planner
     bool odom_twist_in_body_ = false;
     void updateGridApproach();
     bool level_grid_approach_ = false; // Complete the initial approach before looking into cruise.
-    bool strict_waypoint_tracking_; // Confirm each mission point from odometry.
+    bool strict_waypoint_tracking_ = false; // Confirm each mission point from odometry.
     bool enable_fail_safe_;
     bool bridge_mode_ = false;
     bool bridge_goal_completed_ = false;
@@ -102,6 +102,14 @@ namespace ego_planner
 
     bool flag_escape_emergency_ = false;
     bool executing_horizontal_ = false;
+    int waypoint_replan_failures_ = 0;
+    bool waypoint_replan_holding_ = false;
+    bool scan_segment_tracking_ = false;
+    Eigen::Vector3d scan_entry_ = Eigen::Vector3d::Zero();
+    bool scanSectionReached(const Eigen::Vector3d& pos, double inset = 0.0) const;
+    Eigen::Vector3d scanTarget() const;
+    double max_avoidance_altitude_ = 4.0;
+    ros::Time waypoint_retry_after_;
 
     /* ROS utils */
     ros::NodeHandle node_;
@@ -127,8 +135,15 @@ namespace ego_planner
 
     void readGivenWps();
     void planNextWaypoint(const Eigen::Vector3d next_wp);
+    bool setWaypointReference(const Eigen::Vector3d &goal);
+    bool tracksWaypointsInOrder() const;
+    bool hasFreshWaypointOdometry() const;
+    bool advanceMissionWaypoint();
     bool getLocalTarget();
-    bool checkAndFixTarget(Eigen::Vector3d &target);
+    bool usesWaypointAltitudePolicy() const;
+    bool planLevelWaypoint(bool use_poly_init, bool random_poly, bool &used_horizontal);
+    bool hasObstacleBetween(const Eigen::Vector3d &start, const Eigen::Vector3d &goal) const;
+    bool checkAndFixTarget(Eigen::Vector3d &target, double max_shift = 2.0);
     void generateWps();
     Eigen::Vector4d getColorByDroneId();
     // 水平方向遍历

@@ -135,6 +135,7 @@ def cached_geometry(points, cache_dir, previous_root=None, explicit=None):
             except (OSError, ValueError, KeyError, TypeError, IndexError):
                 continue
     if geometry is None:
+        print("No matching forest geometry found; extracting from the scene PCD.", flush=True)
         geometry = validate(extract_geometry(points))
     cache_dir.mkdir(parents=True, exist_ok=True)
     temporary = None

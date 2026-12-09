@@ -74,7 +74,7 @@ namespace ego_planner
   bool EGOPlannerManager::reboundReplan(Eigen::Vector3d start_pt, Eigen::Vector3d start_vel,
                                         Eigen::Vector3d start_acc, Eigen::Vector3d local_target_pt,
                                         Eigen::Vector3d local_target_vel, bool flag_polyInit, bool flag_randomPolyTraj,
-                                        bool horizontal)
+                                        bool horizontal, bool strict_waypoint, double min_altitude, double max_altitude)
   {
     static int count = 0;
     printf("\033[47;30m\n[uav %d replan %d]==============================================\033[0m\n", pp_.drone_id, count++);
@@ -82,21 +82,31 @@ namespace ego_planner
     // cout << "start: " << start_pt.transpose() << ", " << start_vel.transpose() << "\ngoal:" << local_target_pt.transpose() << ", " << local_target_vel.transpose()
     //      << endl;
 
-    if ((start_pt - local_target_pt).norm() < 0.2)
+    const double target_distance = (start_pt - local_target_pt).norm();
+    if (target_distance < (strict_waypoint ? 1e-3 : 0.2))
     {
       cout << "Close to goal" << endl;
       continous_failures_count_++;
       return false;
     }
 
+    if (local_target_pt.z() < min_altitude - 1e-6 || local_target_pt.z() > max_altitude + 1e-6)
+    {
+      ROS_WARN_THROTTLE(1.0, "Rejected target altitude %.2f outside [%.2f, %.2f].",
+                        local_target_pt.z(), min_altitude, max_altitude);
+      continous_failures_count_++;
+      return false;
+    }
+
     bspline_optimizer_->setLocalTargetPt(local_target_pt);
     bspline_optimizer_->setHorizontalPlanning(horizontal);
+    bspline_optimizer_->setAltitudeBounds(min_altitude, max_altitude);
 
     ros::Time t_start = ros::Time::now();
     ros::Duration t_init, t_opt, t_refine;
 
     /*** STEP 1: INIT ***/
-    double ts = (start_pt - local_target_pt).norm() > 0.1 ? pp_.ctrl_pt_dist / pp_.max_vel_ * 1.5 : pp_.ctrl_pt_dist / pp_.max_vel_ * 5; // pp_.ctrl_pt_dist / pp_.max_vel_ is too tense, and will surely exceed the acc/vel limits
+    double ts = target_distance > 0.1 ? pp_.ctrl_pt_dist / pp_.max_vel_ * 1.5 : pp_.ctrl_pt_dist / pp_.max_vel_ * 5; // pp_.ctrl_pt_dist / pp_.max_vel_ is too tense, and will surely exceed the acc/vel limits
     vector<Eigen::Vector3d> point_set, start_end_derivatives;
     static bool flag_first_call = true, flag_force_polynomial = false;
     bool flag_regenerate = false;
@@ -106,7 +116,7 @@ namespace ego_planner
       start_end_derivatives.clear();
       flag_regenerate = false;
 
-      if (flag_first_call || flag_polyInit || flag_force_polynomial /*|| ( start_pt - local_target_pt ).norm() < 1.0*/) // Initial path generated from a min-snap traj by order.
+      if (flag_first_call || flag_polyInit || flag_force_polynomial || target_distance < 0.2)
       {
         flag_first_call = false;
         flag_force_polynomial = false;
@@ -130,6 +140,8 @@ namespace ego_planner
           {
             const Eigen::Vector3d vertical_dir = (start_pt - local_target_pt).cross(horizen_dir).normalized();
             random_inserted_pt += (static_cast<double>(rand()) / RAND_MAX - 0.5) * offset * vertical_dir * 0.4;
+            if (std::isfinite(min_altitude)) random_inserted_pt.z() = std::max(random_inserted_pt.z(), min_altitude);
+            if (std::isfinite(max_altitude)) random_inserted_pt.z() = std::min(random_inserted_pt.z(), max_altitude);
           }
           Eigen::MatrixXd pos(3, 3);
           pos.col(0) = start_pt;
@@ -146,10 +158,12 @@ namespace ego_planner
         do
         {
           ts /= 1.5;
+          if (strict_waypoint) ts = time / std::ceil(time / ts);
+          const double sample_end = strict_waypoint ? time - 0.5 * ts : time;
           point_set.clear();
           flag_too_far = false;
           Eigen::Vector3d last_pt = gl_traj.evaluate(0);
-          for (t = 0; t < time; t += ts)
+          for (t = 0; t < sample_end; t += ts)
           {
             Eigen::Vector3d pt = gl_traj.evaluate(t);
             if ((last_pt - pt).norm() > pp_.ctrl_pt_dist * 1.5)
@@ -160,8 +174,15 @@ namespace ego_planner
             last_pt = pt;
             point_set.push_back(pt);
           }
+          if (strict_waypoint && (local_target_pt - last_pt).norm() > pp_.ctrl_pt_dist * 1.5)
+            flag_too_far = true;
         } while (flag_too_far || point_set.size() < 7); // To make sure the initial path has enough points.
         t -= ts;
+        if (strict_waypoint)
+        {
+          point_set.push_back(local_target_pt);
+          t = time;
+        }
         start_end_derivatives.push_back(gl_traj.evaluateVel(0));
         start_end_derivatives.push_back(local_target_vel);
         start_end_derivatives.push_back(gl_traj.evaluateAcc(0));
@@ -184,6 +205,12 @@ namespace ego_planner
             pseudo_arc_length.push_back((segment_point.back() - segment_point[segment_point.size() - 2]).norm() + pseudo_arc_length.back());
           }
         }
+        if (segment_point.empty())
+        {
+          flag_force_polynomial = true;
+          flag_regenerate = true;
+          continue;
+        }
         t -= ts;
 
         double poly_time = (local_data_.position_traj_.evaluateDeBoorT(t) - local_target_pt).norm() / pp_.max_vel_ * 2;
@@ -196,18 +223,16 @@ namespace ego_planner
 
           for (t = ts; t < poly_time; t += ts)
           {
-            if (!pseudo_arc_length.empty())
-            {
-              segment_point.push_back(gl_traj.evaluate(t));
-              pseudo_arc_length.push_back((segment_point.back() - segment_point[segment_point.size() - 2]).norm() + pseudo_arc_length.back());
-            }
-            else
-            {
-              ROS_ERROR("pseudo_arc_length is empty, return!");
-              continous_failures_count_++;
-              return false;
-            }
+            segment_point.push_back(gl_traj.evaluate(t));
+            pseudo_arc_length.push_back((segment_point.back() - segment_point[segment_point.size() - 2]).norm() + pseudo_arc_length.back());
           }
+        }
+
+        if (pseudo_arc_length.size() < 2 || pseudo_arc_length.back() <= 1e-6)
+        {
+          flag_force_polynomial = true;
+          flag_regenerate = true;
+          continue;
         }
 
         double sample_length = 0;
@@ -353,6 +378,51 @@ namespace ego_planner
       printf("\033[34mThis refined trajectory hits obstacles. It doesn't matter if appeares occasionally. But if continously appearing, Increase parameter \"lambda_fitness\".\n\033[0m");
       continous_failures_count_++;
       return false;
+    }
+
+    if (strict_waypoint)
+    {
+      const Eigen::Vector3d endpoint = pos.evaluateDeBoorT(pos.getTimeSum());
+      if (grid_map_->getInflateOccupancy(endpoint) != 0)
+      {
+        ROS_WARN_THROTTLE(1.0, "Sampled spline endpoint [%f, %f, %f] is in inflated occupancy.",
+                          endpoint.x(), endpoint.y(), endpoint.z());
+        continous_failures_count_++;
+        return false;
+      }
+    }
+
+    if (std::isfinite(min_altitude) || std::isfinite(max_altitude))
+    {
+      constexpr double kLowerMargin = 0.05;
+      constexpr double kUpperMargin = 1e-3;
+      const Eigen::MatrixXd ctrl = pos.getControlPoint();
+      if (ctrl.cols() > 3)
+      {
+        const auto tail_heights = ctrl.row(2).tail(ctrl.cols() - 3);
+        if (tail_heights.minCoeff() < min_altitude - kLowerMargin ||
+            tail_heights.maxCoeff() > max_altitude + kUpperMargin)
+        {
+          ROS_WARN_THROTTLE(1.0, "Rejected spline outside the allowed altitude range [%.2f, %.2f] (ctrl z in [%.2f, %.2f]).",
+                            min_altitude, max_altitude, tail_heights.minCoeff(), tail_heights.maxCoeff());
+          continous_failures_count_++;
+          return false;
+        }
+      }
+      const double duration = pos.getTimeSum();
+      const double step = std::min(0.02, grid_map_->getResolution() / std::max(0.5, 2.0 * pp_.max_vel_));
+      for (double t = 0.0; ; t += step)
+      {
+        const double z = pos.evaluateDeBoorT(std::min(t, duration)).z();
+        if (z < min_altitude - kLowerMargin || z > max_altitude + kUpperMargin)
+        {
+          ROS_WARN_THROTTLE(1.0, "Rejected spline outside the allowed altitude range [%.2f, %.2f] (sample z=%.2f).",
+                            min_altitude, max_altitude, z);
+          continous_failures_count_++;
+          return false;
+        }
+        if (t >= duration) break;
+      }
     }
 
     t_refine = ros::Time::now() - t_start;
