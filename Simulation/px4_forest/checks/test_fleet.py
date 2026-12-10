@@ -124,8 +124,10 @@ class FleetTests(unittest.TestCase):
             shutil.copyfile(ROOT / "Simulation/px4_forest/config/forest.rviz", directory / "forest.rviz")
             output = root / "run"
             output.mkdir()
+            # Without static fleet.rviz, generate into output without writing into config/.
             path = prepare_rviz(root, output, load_fleet(config()))
-            self.assertEqual((directory / "fleet.rviz").read_text(), path.read_text())
+            self.assertEqual(path, output / "fleet.rviz")
+            self.assertFalse((directory / "fleet.rviz").exists())
             view = yaml.safe_load(path.read_text())["Visualization Manager"]
             self.assertEqual(view["Global Options"]["Fixed Frame"], "world")
             displays = view["Displays"]
@@ -140,12 +142,24 @@ class FleetTests(unittest.TestCase):
                 self.assertIn("/uav_%d_ego_planner_node/optimal_list" % i, topics)
                 self.assertIn("/sim/view/uav%d/goals" % i, topics)
                 self.assertIn("/sim/view/uav%d/vehicle" % i, topics)
+                self.assertIn("/sim/view/uav%d/world_path" % i, topics)
             for display in children:
                 if display["Class"] == "rviz/PointCloud2":
                     self.assertFalse(display["Enabled"])
                 if display["Class"] == "rviz/Odometry":
                     self.assertEqual(display["Keep"], 1)
             self.assertNotIn("/sim/view/truth_path", topics)
+
+            # With static 3-UAV config/fleet.rviz present, a 2-UAV run reuses it untouched.
+            static_fleet = directory / "fleet.rviz"
+            shutil.copyfile(path, static_fleet)
+            before = static_fleet.read_text()
+            out2 = root / "run2"
+            out2.mkdir()
+            reused = prepare_rviz(root, out2, load_fleet(config(2)))
+            self.assertEqual(reused, static_fleet)
+            self.assertEqual(static_fleet.read_text(), before)
+            self.assertFalse((out2 / "fleet.rviz").exists())
 
     def test_vehicle_label_follows_world_position_without_mutating_it(self):
         from fleet_visualization import vehicle_label

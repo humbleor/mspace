@@ -371,8 +371,7 @@ def main(argv=None):
     }
     write_json(out / "manifest.json", manifest)
     rviz_config = prepare_rviz(ROOT, out, specs)
-    print("RViz config: %s" % (ROOT / "Simulation/px4_forest/config/fleet.rviz"), flush=True)
-    print("RViz run snapshot: %s" % rviz_config, flush=True)
+    print("RViz config: %s" % rviz_config, flush=True)
     if a.prepare_only:
         print("Prepared %d aircraft: %s" % (len(specs), out))
         return

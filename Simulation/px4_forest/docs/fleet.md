@@ -37,7 +37,7 @@ bash Simulation/start.sh swarm \
 
 RViz/Gazebo 窗口在后端进程启动后立即打开，早于 MAVROS 就绪检查、树木模型加载和导航启动，因此刚打开时可能暂时没有树木或飞机点云。地图/BVH/扫描模板等预处理仍在后端启动前完成。首次无可信缓存仍需提取几何，后续匹配运行跳过提取。
 
-多机可视化配置位于 `Simulation/px4_forest/config/fleet.rviz`，启动时会按当前 fleet 机数更新并打印绝对路径，不是固定的双机配置。本次运行同时在 `<本次输出目录>/fleet.rviz` 保留相同内容的快照供 RViz 加载，避免另一场仿真更新公共配置影响当前运行。RViz 进程已连接本次私有 ROS Master，另开 RViz 时也需使用该目录 `manifest.json` 中的 ROS Master 端口。
+多机可视化默认直接加载固定 3 机配置 `Simulation/px4_forest/config/fleet.rviz`（运行 1～3 机时直接复用且不再覆写该文件，也不在输出目录生成冗余副本；仅当机数超出该配置涵盖范围如 4 机及以上时，才在 `<本次输出目录>/fleet.rviz` 动态生成完整显示配置）。RViz 进程已连接本次私有 ROS Master，另开 RViz 时也需使用该目录 `manifest.json` 中的 ROS Master 端口。
 
 航点显示使用每机 `/sim/view/uavN/goals`（MarkerArray，锁存完整原请求航点）。UAV1 为黄色、UAV2 为蓝色，颜色与各机点云/里程计保持一致；显示副本不修改规划器目标。里程计 `Keep=1`，仅保留最新箭头，规划轨迹仍独立显示。
 

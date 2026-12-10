@@ -7,6 +7,19 @@ COLORS = ["230; 95; 10", "20; 95; 220", "200; 35; 120"]
 
 
 def prepare_rviz(root, output, specs):
+    static_path = root / "Simulation/px4_forest/config/fleet.rviz"
+    needed = {vehicle.name for vehicle in specs}
+    if static_path.is_file():
+        existing = yaml.safe_load(static_path.read_text()) or {}
+        displays = existing.get("Visualization Manager", {}).get("Displays", [])
+        present = {
+            d.get("Name")
+            for d in displays
+            if isinstance(d, dict) and d.get("Class") == "rviz/Group"
+        }
+        if needed.issubset(present):
+            return static_path
+
     config = yaml.safe_load(
         (root / "Simulation/px4_forest/config/forest.rviz").read_text()
     )
@@ -93,8 +106,6 @@ def prepare_rviz(root, output, specs):
         })
     manager["Displays"] = displays
     content = yaml.safe_dump(config, sort_keys=False)
-    (root / "Simulation/px4_forest/config/fleet.rviz").write_text(content)
-    # Keep each running fleet isolated from later config regeneration.
     path = output / "fleet.rviz"
     path.write_text(content)
     return path
