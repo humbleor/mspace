@@ -97,3 +97,35 @@ def ordered_scan_sections(rows, goals, trigger_stamp, ceiling=4.0):
             crossings.append({"leg": i, "stamp": float(row[0]), "position": row[1:4].tolist()})
             i += 1
     return {"complete": i == len(goals), "crossings": crossings, "total": len(goals)-1}
+
+
+def continuous_waypoint_reached(begin, end, position, final=False, ceiling=4.0, first=False):
+    """Verify smooth continuous-mode passage past a waypoint without stopping."""
+    begin, end, position = map(np.asarray, (begin, end, position))
+    if final:
+        return bool(np.linalg.norm(position - end) < 0.5)
+    dz = position[2] - end[2]
+    if dz < -0.35 or position[2] > ceiling:
+        return False
+    delta = (end - begin)[:2]
+    length = np.linalg.norm(delta)
+    if first or abs(end[2] - begin[2]) >= 1e-4 or length < 0.2:
+        return bool(dz <= 0.35 and np.linalg.norm((position - end)[:2]) <= 0.5)
+    if scan_section_reached(begin, end, position, final=False, ceiling=ceiling):
+        return True
+    radius = min(2.5, 0.4 * length)
+    return bool(np.linalg.norm((position - end)[:2]) <= radius)
+
+
+def ordered_continuous_waypoints(rows, goals, trigger_stamp, ceiling=4.0):
+    crossings = []
+    i = 1
+    for row in rows:
+        if i >= len(goals):
+            break
+        if row[0] >= trigger_stamp and continuous_waypoint_reached(
+                goals[i - 1], goals[i], row[1:4],
+                final=i == len(goals) - 1, ceiling=ceiling, first=i == 1):
+            crossings.append({"waypoint": i, "stamp": float(row[0]), "position": row[1:4].tolist()})
+            i += 1
+    return {"complete": i == len(goals), "crossings": crossings, "total": len(goals) - 1}

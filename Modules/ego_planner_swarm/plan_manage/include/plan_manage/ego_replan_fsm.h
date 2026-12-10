@@ -110,6 +110,7 @@ namespace ego_planner
     Eigen::Vector3d scanTarget() const;
     double max_avoidance_altitude_ = 4.0;
     ros::Time waypoint_retry_after_;
+    ros::Time last_wp_reloc_time_;
 
     /* ROS utils */
     ros::NodeHandle node_;

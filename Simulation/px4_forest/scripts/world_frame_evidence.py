@@ -8,7 +8,7 @@ initial world pose must sit at the configured initial placement. Pure numpy.
 """
 
 import numpy as np
-from collections import Counter
+from collections import Counter, defaultdict
 from scipy.spatial import cKDTree
 
 DEFAULT_THRESHOLDS = {
@@ -115,39 +115,47 @@ def fixed_transform(pose_rows, world_rows, thresholds=None):
 def command_round_trip(world_targets, fcu_targets, angle, translation, thresholds=None):
     """Pair controller world setpoints with adapter FCU setpoints by header stamp."""
     limits = dict(DEFAULT_THRESHOLDS, **(thresholds or {}))
-    index = {round(float(t["stamp"]), 6): t for t in fcu_targets}
     inverse = yaw_matrix(angle).T
     pairs = 0
     idle_passthrough = 0
     worst_position = worst_velocity = worst_yaw = 0.0
+    world_by_stamp = defaultdict(list)
+    fcu_by_stamp = defaultdict(list)
     for target in world_targets:
         # Pre-arm idle heartbeat (0x4000) is forwarded verbatim by design, not transformed.
         if int(target["mask"]) == 0x4000:
             idle_passthrough += 1
             continue
-        other = index.get(round(float(target["stamp"]), 6))
-        if other is None:
+        world_by_stamp[round(float(target["stamp"]), 6)].append(target)
+    for target in fcu_targets:
+        if int(target["mask"]) == 0x4000:
             continue
-        mask = int(target["mask"])
-        position_enabled = [k for k in range(3) if not mask & (1 << k)]
-        velocity_enabled = [k for k in range(3) if not mask & (1 << (k + 3))]
-        if len(position_enabled) == 3:
-            expected = inverse.dot(np.asarray(target["position"], float) - translation)
-            worst_position = max(
-                worst_position,
-                float(np.abs(expected - np.asarray(other["position"], float)).max()),
-            )
-        if len(velocity_enabled) == 3:
-            expected = inverse.dot(np.asarray(target["velocity"], float))
-            worst_velocity = max(
-                worst_velocity,
-                float(np.abs(expected - np.asarray(other["velocity"], float)).max()),
-            )
-        if not mask & (1 << 11):
-            worst_yaw = max(
-                worst_yaw, float(abs(wrap(target["yaw"] - angle - other["yaw"])))
-            )
-        pairs += 1
+        fcu_by_stamp[round(float(target["stamp"]), 6)].append(target)
+    for stamp, w_list in world_by_stamp.items():
+        f_list = fcu_by_stamp.get(stamp)
+        if not f_list or len(w_list) != len(f_list):
+            continue
+        for target, other in zip(w_list, f_list):
+            mask = int(target["mask"])
+            position_enabled = [k for k in range(3) if not mask & (1 << k)]
+            velocity_enabled = [k for k in range(3) if not mask & (1 << (k + 3))]
+            if len(position_enabled) == 3:
+                expected = inverse.dot(np.asarray(target["position"], float) - translation)
+                worst_position = max(
+                    worst_position,
+                    float(np.abs(expected - np.asarray(other["position"], float)).max()),
+                )
+            if len(velocity_enabled) == 3:
+                expected = inverse.dot(np.asarray(target["velocity"], float))
+                worst_velocity = max(
+                    worst_velocity,
+                    float(np.abs(expected - np.asarray(other["velocity"], float)).max()),
+                )
+            if not mask & (1 << 11):
+                worst_yaw = max(
+                    worst_yaw, float(abs(wrap(target["yaw"] - angle - other["yaw"])))
+                )
+            pairs += 1
     result = {
         "pairs": pairs,
         "idle_passthrough": idle_passthrough,

@@ -360,7 +360,47 @@ void testHorizontalScanAvoidance()
         manager.grid_map_->setOccupied({0.1 * x + 0.05, 0.1 * y + 0.05, z});
   require(!plan(), "wall taller than max_avoidance_altitude escaped downward or exceeded ceiling");
 
-  std::cout << "Horizontal-first, bounded upward 3D detour, smooth return, ceiling guard and no-dip checks passed"
+  // 7. Continuous Mode 2 (scan_segment_tracking_ = false): keeps non-zero velocity through
+  //    intermediate waypoints while still preferring horizontal detour at mission altitude.
+  manager.grid_map_->resetBuffer();
+  fsm.scan_segment_tracking_ = false;
+  fsm.strict_waypoint_tracking_ = false;
+  fsm.level_grid_approach_ = false;
+  const Eigen::Vector3d wp1(2.55, 0.05, 2.05), wp2(5.25, 0.05, 2.05);
+  fsm.wps_ = {start, wp1, wp2};
+  fsm.waypoint_num_ = 3;
+  fsm.wp_id_ = 1;
+  fsm.odom_pos_ = fsm.start_pt_ = start;
+  fsm.odom_vel_ = fsm.start_vel_ = Eigen::Vector3d(0.4, 0.0, 0.0);
+  fsm.start_acc_ = zero;
+  fsm.end_pt_ = wp2;
+  require(manager.planGlobalTrajWaypoints(start, fsm.start_vel_, zero, {wp1, wp2}, zero, zero, false),
+          "continuous Mode 2 global trajectory setup failed");
+  for (int x = 13; x <= 16; ++x)
+    for (int y = -4; y <= 4; ++y)
+      for (double z = 1.65; z < 2.65; z += 0.1)
+        manager.grid_map_->setOccupied({0.1 * x + 0.05, 0.1 * y + 0.05, z});
+  require(plan() && fsm.executing_horizontal_,
+          "continuous Mode 2 failed horizontal detour");
+  require(fsm.local_target_vel_.norm() > 0.1,
+          "continuous Mode 2 stopped at intermediate lookahead instead of keeping cruise velocity");
+  for (double t = 0.0; t <= local.duration_; t += 0.01)
+  {
+    const Eigen::Vector3d p = local.position_traj_.evaluateDeBoorT(t);
+    require(std::abs(p.z() - start.z()) < 1e-5, "continuous Mode 2 left mission altitude");
+    require(manager.grid_map_->getInflateOccupancy(p) == 0, "continuous Mode 2 hit inflated occupancy");
+  }
+
+  // 8. Wide detour beyond planning_horizen_ clamps getLocalTarget instead of jumping to end_pt_.
+  manager.grid_map_->resetBuffer();
+  fsm.start_pt_ = Eigen::Vector3d(0.05, 4.25, 2.05);
+  require(fsm.getLocalTarget(), "wide detour lost horizontal run");
+  require((fsm.local_target_pt_ - fsm.start_pt_).norm() <= fsm.planning_horizen_ + 0.5,
+          "wide detour exceeded planning horizon");
+  require((fsm.local_target_pt_ - fsm.end_pt_).norm() > 1.0,
+          "wide detour jumped straight to the final waypoint");
+
+  std::cout << "Horizontal-first, bounded upward 3D detour, smooth return, ceiling guard, Mode 2 and no-dip checks passed"
             << std::endl;
 }
 

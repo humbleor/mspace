@@ -273,7 +273,7 @@ def prepare_modules(
             e.set("value", overrides[e.get("name")])
     # SITL uses the existing hardware/RC trigger gate: do not start a
     # trajectory before the module controller has completed takeoff.
-    scan_segments = bool(scan_segments or grid and grid.get("waypointDistriFlag", 0) == 0)
+    scan_segments = bool(scan_segments)
     strict = not grid and not scan_segments
     ET.SubElement(
         planner.getroot(), "param",

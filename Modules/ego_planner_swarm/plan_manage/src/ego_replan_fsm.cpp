@@ -59,8 +59,7 @@ namespace ego_planner
     nh.param("fsm/waypointDistriFlag", waypointDistriFlag_, 1);
     nh.param("fsm/grid_direction", grid_direction_, 0);
     nh.param("fsm/strict_waypoint_tracking", strict_waypoint_tracking_, false);
-    nh.param("fsm/scan_segment_tracking", scan_segment_tracking_,
-             target_type_ == GENERATE_TARGET && waypointDistriFlag_ == 0 && !strict_waypoint_tracking_);
+    nh.param("fsm/scan_segment_tracking", scan_segment_tracking_, false);
     nh.param("fsm/max_avoidance_altitude", max_avoidance_altitude_, 4.0);
     if (usesWaypointAltitudePolicy() && (!std::isfinite(max_avoidance_altitude_) || max_avoidance_altitude_ <= 0.0))
       throw std::invalid_argument("fsm/max_avoidance_altitude must be a positive height in the planning frame");
@@ -643,6 +642,7 @@ namespace ego_planner
   void EGOReplanFSM::readGivenWps()
   {
     scan_entry_ = odom_pos_;
+    last_wp_reloc_time_ = ros::Time();
     level_grid_approach_ = !tracksWaypointsInOrder() && target_type_ == TARGET_TYPE::GENERATE_TARGET &&
       wps_.size()>1 && std::all_of(wps_.begin(),wps_.end(),[&](const Eigen::Vector3d &p) {
         return std::abs(p.z()-wps_.front().z())<1e-6;
@@ -1307,7 +1307,8 @@ namespace ego_planner
       else
       {
         const auto &local = planner_manager_->local_data_;
-        if (executing_horizontal_ && (ros::Time::now() - local.start_time_).toSec() >= local.duration_)
+        if ((executing_horizontal_ || usesWaypointAltitudePolicy()) &&
+            (local.start_time_.isZero() || (ros::Time::now() - local.start_time_).toSec() >= local.duration_))
           changeFSMExecState(EMERGENCY_STOP, "LEVEL_REPLAN");
         else
           changeFSMExecState(REPLAN_TRAJ, "FSM");
@@ -1329,47 +1330,46 @@ namespace ego_planner
 
       if (level_grid_approach_) break; // Keep its zero-speed endpoint until measured arrival.
 
-      /* 1. 动态重定位逻辑：当目标点进入雷达感知范围时进行校验 (雷达实时建图重定位) */
-      static int last_checked_wp_id = -1;
-      if (!tracksWaypointsInOrder() && wp_id_ < waypoint_num_ && wp_id_ != last_checked_wp_id)
+      /* 1. 动态重定位逻辑：当目标点进入雷达感知范围且被障碍物占据时进行重定位 */
+      if (!tracksWaypointsInOrder() && wp_id_ >= 0 && wp_id_ < waypoint_num_ &&
+          wp_id_ < static_cast<int>(wps_.size()) &&
+          (wps_[wp_id_] - pos).norm() < planning_horizen_ &&
+          planner_manager_->grid_map_->getInflateOccupancy(wps_[wp_id_]) == 1 &&
+          (last_wp_reloc_time_.isZero() || (time_now - last_wp_reloc_time_).toSec() >= 0.2))
       {
-        double dist_to_wp = (wps_[wp_id_] - (strict_waypoint_tracking_ ? odom_pos_ : pos)).norm();
-        if (dist_to_wp < planning_horizen_)
+        last_wp_reloc_time_ = time_now;
+        Eigen::Vector3d old_wp = wps_[wp_id_];
+        if (checkAndFixTarget(wps_[wp_id_], 1.5) && (wps_[wp_id_] - old_wp).norm() > 1e-2)
         {
-          Eigen::Vector3d old_wp = wps_[wp_id_];
-          if (checkAndFixTarget(wps_[wp_id_]) && (wps_[wp_id_] - old_wp).norm() > 1e-2)
-          {
-            ROS_INFO("Waypoint %d enters radar range and relocated, updating global trajectory...", wp_id_);
-            visualization_->displayGoalPoint(wps_[wp_id_], Eigen::Vector4d(1.0, 1.0, 0, 1), 0.3, 100 + wp_id_);
+          ROS_INFO("Waypoint %d enters radar range and relocated, updating global trajectory...", wp_id_);
+          visualization_->displayGoalPoint(wps_[wp_id_], Eigen::Vector4d(1.0, 1.0, 0, 1), 0.3, 100 + wp_id_);
 
-            std::vector<Eigen::Vector3d> remaining_wps;
-            for (int i = wp_id_; i < (strict_waypoint_tracking_ ? wp_id_ + 1 : waypoint_num_); i++) remaining_wps.push_back(wps_[i]);
-            
-            Eigen::Vector3d reference_start = odom_pos_, reference_velocity = odom_vel_;
-            const auto &global = planner_manager_->global_data_;
-            double altitude = 0.0, run_end = 0.0;
-            if (global.global_traj_.getAltitudeRun(global.last_progress_time_, altitude, run_end) &&
-                std::abs(old_wp.z() - altitude) < 1e-6)
-            {
-              reference_start.z() = old_wp.z();
-              reference_velocity.z() = 0.0;
-            }
-            if (planner_manager_->planGlobalTrajWaypoints(reference_start, reference_velocity,
-                Eigen::Vector3d::Zero(), remaining_wps, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()))
-            {
-              end_pt_ = strict_waypoint_tracking_ ? wps_[wp_id_] : wps_.back();
-              constexpr double step_size_t = 0.1;
-              int i_end = floor(planner_manager_->global_data_.global_duration_ / step_size_t);
-              vector<Eigen::Vector3d> global_traj(i_end);
-              for (int i = 0; i < i_end; i++) global_traj[i] = planner_manager_->global_data_.global_traj_.evaluate(i * step_size_t);
-              visualization_->displayGlobalPathList(global_traj, 0.1, 0, getColorByDroneId());
-              
-              changeFSMExecState(REPLAN_TRAJ, "WP_RELOC");
-              last_checked_wp_id = wp_id_; 
-              goto force_return;
-            }
+          std::vector<Eigen::Vector3d> remaining_wps;
+          for (int i = wp_id_; i < waypoint_num_; i++) remaining_wps.push_back(wps_[i]);
+
+          Eigen::Vector3d reference_start = odom_pos_, reference_velocity = odom_vel_;
+          const auto &global = planner_manager_->global_data_;
+          double altitude = 0.0, run_end = 0.0;
+          if (global.global_traj_.getAltitudeRun(global.last_progress_time_, altitude, run_end) &&
+              std::abs(old_wp.z() - altitude) < 1e-6)
+          {
+            reference_start.z() = old_wp.z();
+            reference_velocity.z() = 0.0;
           }
-          last_checked_wp_id = wp_id_; 
+          if (planner_manager_->planGlobalTrajWaypoints(reference_start, reference_velocity,
+              Eigen::Vector3d::Zero(), remaining_wps, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero()))
+          {
+            end_pt_ = wps_.back();
+            have_new_target_ = true;
+            constexpr double step_size_t = 0.1;
+            int i_end = floor(planner_manager_->global_data_.global_duration_ / step_size_t);
+            vector<Eigen::Vector3d> global_traj(i_end);
+            for (int i = 0; i < i_end; i++) global_traj[i] = planner_manager_->global_data_.global_traj_.evaluate(i * step_size_t);
+            visualization_->displayGlobalPathList(global_traj, 0.1, 0, getColorByDroneId());
+
+            changeFSMExecState(REPLAN_TRAJ, "WP_RELOC");
+            goto force_return;
+          }
         }
       }
 
@@ -1382,11 +1382,46 @@ namespace ego_planner
         break;
       }
 
-      /* 2. 检查是否到达中间路径点 */
-      if ((target_type_ == TARGET_TYPE::PRESET_TARGET || 
-          target_type_ == TARGET_TYPE::GENERATE_TARGET) &&
-          (wp_id_ < waypoint_num_ - 1) &&
-          (wps_[wp_id_] - pos).norm() < no_replan_thresh_)
+      /* 2. 检查是否到达或平滑越过中间路径点 */
+      bool passed_intermediate_wp = false;
+      if ((target_type_ == TARGET_TYPE::PRESET_TARGET ||
+           target_type_ == TARGET_TYPE::GENERATE_TARGET) &&
+          wp_id_ >= 0 && wp_id_ < waypoint_num_ - 1 &&
+          wp_id_ < static_cast<int>(wps_.size()))
+      {
+        const Eigen::Vector3d &curr_wp = wps_[wp_id_];
+        const Eigen::Vector3d &prev_wp = wp_id_ > 0 ? wps_[wp_id_ - 1] : scan_entry_;
+        const bool level_leg = std::abs(curr_wp.z() - prev_wp.z()) < 1e-4;
+        if (level_leg)
+        {
+          passed_intermediate_wp = (curr_wp - pos).head<2>().norm() < no_replan_thresh_;
+          if (!passed_intermediate_wp)
+          {
+            const Eigen::Vector2d leg = (curr_wp - prev_wp).head<2>();
+            const Eigen::Vector2d offset = (pos - curr_wp).head<2>();
+            if (leg.norm() > 0.2)
+            {
+              const Eigen::Vector2d dir = leg.normalized();
+              const double along = offset.dot(dir);
+              const double lateral = (offset - along * dir).norm();
+              if (along >= 0.0 && lateral <= 2.5) passed_intermediate_wp = true;
+            }
+            if (!passed_intermediate_wp && wp_id_ + 1 < static_cast<int>(wps_.size()))
+            {
+              const Eigen::Vector2d next_leg = (wps_[wp_id_ + 1] - curr_wp).head<2>();
+              if (next_leg.norm() > 0.2 &&
+                  offset.dot(next_leg.normalized()) > 0.5 &&
+                  offset.norm() < 2.5)
+                passed_intermediate_wp = true;
+            }
+          }
+        }
+        else
+        {
+          passed_intermediate_wp = (curr_wp - pos).norm() < no_replan_thresh_;
+        }
+      }
+      if (passed_intermediate_wp)
       {
         wp_id_++;
         // 此处不再重新调用 planNextWaypoint，以保持全局轨迹的连续平滑，不减速。
@@ -1395,7 +1430,8 @@ namespace ego_planner
       {
         if (t_cur > info->duration_ - 1e-2)
         {
-          if (executing_horizontal_ && (end_pt_ - odom_pos_).norm() >= no_replan_thresh_)
+          const double final_goal_tol = usesWaypointAltitudePolicy() ? std::min(no_replan_thresh_, 0.2) : no_replan_thresh_;
+          if ((executing_horizontal_ || usesWaypointAltitudePolicy()) && (end_pt_ - odom_pos_).norm() >= final_goal_tol)
           {
             changeFSMExecState(REPLAN_TRAJ, "LEVEL_GOAL_TRACK");
             break;
@@ -1653,7 +1689,7 @@ namespace ego_planner
     const bool above_cruise = start_pt_.z() > cruise + 0.25;
     const double floor_altitude = std::min(start_pt_.z(), cruise);
     const bool strict_order = tracksWaypointsInOrder();
-    const bool at_final_goal = (requested - end_pt_).head<2>().norm() < 0.2;
+    const bool at_final_goal = (requested - end_pt_).norm() < 0.2;
     const double shift_limit = (strict_waypoint_tracking_ && at_final_goal) ? kStrictWaypointMaxShift : 1.5;
 
     Eigen::Vector3d target = requested;
@@ -1711,6 +1747,32 @@ namespace ego_planner
         });
       }
     }
+    else if (!at_final_goal)
+    {
+      const Eigen::Vector2d leg = (requested - start_pt_).head<2>();
+      leg_length = leg.norm();
+      if (leg_length > 0.2)
+      {
+        const Eigen::Vector2d direction = leg.normalized();
+        const Eigen::Vector2d side(-direction.y(), direction.x());
+        Eigen::Vector3d level_start = start_pt_;
+        level_start.z() = cruise;
+        for (int i = -6; i <= 6; ++i)
+        {
+          if (i == 0) continue;
+          Eigen::Vector3d point = requested;
+          point.head<2>() += (0.35 * i) * side;
+          point.z() = cruise;
+          if (map.getInflateOccupancy(point) != 0) continue;
+          const double cost = 0.25 * std::abs(0.35 * i) +
+                              (hasObstacleBetween(level_start, point) ? 2.0 : 0.0);
+          tracks.push_back({point, cost});
+        }
+        std::sort(tracks.begin(), tracks.end(), [](const TrackCandidate &a, const TrackCandidate &b) {
+          return a.cost < b.cost;
+        });
+      }
+    }
 
     // Priority 1: strict horizontal detour when already near mission altitude.
     if (!above_cruise)
@@ -1725,6 +1787,14 @@ namespace ego_planner
           used_horizontal = true;
           return true;
         }
+        if (velocity.squaredNorm() > 1e-6 &&
+            manager.reboundReplan(start_pt_, start_vel_, start_acc_, target, zero,
+                                  true, false, true, strict_order,
+                                  floor_altitude, max_avoidance_altitude_))
+        {
+          used_horizontal = true;
+          return true;
+        }
       }
 
       const size_t max_level_attempts = std::min<size_t>(4, tracks.size());
@@ -1734,7 +1804,7 @@ namespace ego_planner
         if (manager.reboundReplan(start_pt_, start_vel_, start_acc_, point, zero, true, false,
                                  true, true, floor_altitude, max_avoidance_altitude_))
         {
-          if (track_along > leg_length) setWaypointReference(point);
+          if (scan && track_along > leg_length) setWaypointReference(point);
           used_horizontal = true;
           return true;
         }
@@ -1761,6 +1831,14 @@ namespace ego_planner
         used_horizontal = false;
         return true;
       }
+      if (velocity.squaredNorm() > 1e-6 &&
+          manager.reboundReplan(start_pt_, start_vel_, start_acc_, target, zero,
+                                true, false, false, strict_order,
+                                floor_altitude, max_avoidance_altitude_))
+      {
+        used_horizontal = false;
+        return true;
+      }
     }
 
     const size_t max_3d_tracks = std::min<size_t>(3, tracks.size());
@@ -1770,7 +1848,7 @@ namespace ego_planner
       if (manager.reboundReplan(start_pt_, start_vel_, start_acc_, point, zero, true, false,
                                false, true, floor_altitude, max_avoidance_altitude_))
       {
-        if (track_along > leg_length) setWaypointReference(point);
+        if (scan && track_along > leg_length) setWaypointReference(point);
         used_horizontal = false;
         return true;
       }
@@ -2145,13 +2223,37 @@ namespace ego_planner
       if (distance >= planning_horizen_ && min_distance < planning_horizen_) break;
     }
     global.last_progress_time_ = closest;
+    if (min_distance >= planning_horizen_)
+    {
+      const Eigen::Vector3d rejoin = closest >= duration ? end_pt_ : global.getPosition(closest);
+      const Eigen::Vector3d delta = rejoin - start_pt_;
+      const double dist = delta.norm();
+      local_target_pt_ = dist > planning_horizen_ ? start_pt_ + delta * (planning_horizen_ / dist) : rejoin;
+      local_target_vel_.setZero();
+      if (horizontal)
+      {
+        local_target_pt_.z() = altitude;
+        if (!tracksWaypointsInOrder() && planner_manager_->grid_map_ &&
+            planner_manager_->grid_map_->getInflateOccupancy(local_target_pt_) != 0)
+          checkAndFixTarget(local_target_pt_);
+      }
+      return horizontal;
+    }
     local_target_pt_ = t >= duration ? end_pt_ : global.getPosition(t);
     const auto &params = planner_manager_->pp_;
     const Eigen::Vector3d run_goal = limit >= duration ? end_pt_ : global.getPosition(limit);
     if ((run_goal - local_target_pt_).norm() < params.max_vel_ * params.max_vel_ / (2 * params.max_acc_))
       local_target_vel_.setZero();
     else
+    {
       local_target_vel_ = global.getVelocity(t);
+      const double speed = local_target_vel_.norm();
+      // Leave velocity headroom below max_vel_ so obstacle detours do not
+      // trigger time-reallocation refinement failures on every replan.
+      const double target_speed_limit = 0.75 * params.max_vel_;
+      if (speed > target_speed_limit)
+        local_target_vel_ *= target_speed_limit / speed;
+    }
 
     if (horizontal)
     {

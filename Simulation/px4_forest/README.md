@@ -12,7 +12,7 @@
 
 链路：模拟 Mid-360/IMU → 原 Fast-LIO2 → 原 swarm_estimator → MAVROS 外部位姿 → PX4 EKF；PX4 里程计和 LIO 点云进入原 EGO，轨迹经原 traj_server、ego_traj_to_cmd 和 swarm_controller 发送给 MAVROS/PX4，Gazebo 更新真实模拟运动。复用 Modules 的实机 launch 模板及参数，接入细节见 [原模块接入约定](docs/module_alignment.md)。
 
-单机森林仿真对 `box/step` 网格启用 `fsm/scan_segment_tracking`。EGO 用里程计依次确认飞机穿过各航段末端的横截区域，允许水平绕开参考点。来自网格的 scene 路线也使用该判据；普通预设路线可使用 `fsm/strict_waypoint_tracking` 逐点验收。Gazebo 真值独立复核每一段和最后 3 秒悬停，结果写入 `scan_segment_evidence.json`。碰撞与净空继续单独验收。
+单机森林仿真对 `box/step` 网格默认使用 EGO 连续全局穿点规划（`planGlobalTrajWaypoints`，中间航点不减速悬停，保留水平优先与 `[mission_z, 4.0m]` 有界向上避障）；Gazebo 真值按序复核各航点通过与终点 3 秒稳定悬停，结果写入 `continuous_waypoint_evidence.json`。如需旧版逐段停靠横截面验收可显式传入 `--scan-segments`（启用 `fsm/scan_segment_tracking`，结果写入 `scan_segment_evidence.json`）；普通预设路线使用 `fsm/strict_waypoint_tracking` 逐点验收。碰撞与净空继续单独验收。
 
 这是 **PX4 SITL 软件飞控在环**。实体飞控硬件在环需要另接飞控并适配 HIL 通信，当前没有完成该部分。
 

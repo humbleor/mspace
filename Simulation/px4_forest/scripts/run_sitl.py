@@ -31,7 +31,13 @@ from scene import to_local, to_world, footprint_evidence
 from coverage_map import CoverageMap
 from runtime_model import prepare_model
 from motion import lidar_motion
-from waypoints import load_wps, scan_section_reached, ordered_scan_sections
+from waypoints import (
+    load_wps,
+    scan_section_reached,
+    ordered_scan_sections,
+    continuous_waypoint_reached,
+    ordered_continuous_waypoints,
+)
 from module_launch import prepare_modules
 from collision_evidence import collision_acceptance, ego_acceptance, validate_parameters
 from forest_geometry import geometry_model
@@ -52,7 +58,21 @@ def port(socktype=socket.SOCK_STREAM):
 def values(m):
     p = m.pose.pose.position
     q = m.pose.pose.orientation
-    return [m.header.stamp.to_sec(), p.x, p.y, p.z, q.x, q.y, q.z, q.w]
+    return (m.header.stamp.to_sec(), p.x, p.y, p.z, q.x, q.y, q.z, q.w)
+
+
+def _expand_targets(rows):
+    return [
+        {
+            "stamp": r[0],
+            "mask": r[1],
+            "position": r[2:5],
+            "velocity": r[5:8],
+            "yaw": r[8],
+            "frame_id": r[9],
+        }
+        for r in rows
+    ]
 
 
 def main():
@@ -168,6 +188,11 @@ def main():
         help="generateWps grid JSON: x/y/z min,max,step; absolute local world heights",
     )
     ap.add_argument(
+        "--scan-segments",
+        action="store_true",
+        help="Use legacy stop-at-each-leg scan_segment_tracking instead of continuous global waypoints",
+    )
+    ap.add_argument(
         "--goals",
         type=int,
         help="Limit route goals after takeoff for initial validation",
@@ -265,7 +290,8 @@ def main():
     goals = np.array(
         [[0, 0, 1.2 if a.stage == "forest" else a.takeoff_height]], dtype=float
     )
-    scan_segments = False
+    scan_segments = bool(a.scan_segments)
+    continuous_grid = False
     module_info = {}
     renderer = None
     templates = None
@@ -280,7 +306,7 @@ def main():
         else:
             route = np.asarray(scene["goals_local"], dtype=float).copy()
             route[:, 2] += a.takeoff_height
-        scan_segments = bool(waypoint_config or scene.get("preparation", {}).get("waypoint_config"))
+        continuous_grid = bool(waypoint_config) and not scan_segments
         if a.goals:
             route = route[: a.goals]
         goals = np.vstack([goals, route])
@@ -575,10 +601,10 @@ def main():
         mission_events = []
         def mission_cb(m):
             nonlocal trigger_sent
-            mission_events.append([rospy.Time.now().to_sec(), m.data])
+            mission_events.append((rospy.Time.now().to_sec(), m.data))
             if m.data == "planning" and not trigger_sent:
                 trigger_sent = True
-                arrivals.append([0, rospy.Time.now().to_sec()])
+                arrivals.append((0, rospy.Time.now().to_sec()))
                 print("Shared OFFBOARD gate started the EGO task.", flush=True)
         mission_sub = rospy.Subscriber("/uav1/planning/mission_state", String, mission_cb)
 
@@ -617,14 +643,14 @@ def main():
             nonlocal state
             state = m
             state_history.append(
-                [rospy.Time.now().to_sec(), m.connected, m.armed, m.mode]
+                (rospy.Time.now().to_sec(), m.connected, m.armed, m.mode)
             )
 
         def command_cb(m):
             nonlocal cmd
             cmd = m
             commands.append(
-                [m.header.stamp.to_sec(), m.position.x, m.position.y, m.position.z]
+                (m.header.stamp.to_sec(), m.position.x, m.position.y, m.position.z)
             )
 
         def high_cb(m):
@@ -665,7 +691,7 @@ def main():
             "/sim/mid360/imu",
             Imu,
             lambda m: imu_rows.append(
-                [
+                (
                     m.header.stamp.to_sec(),
                     m.linear_acceleration.x,
                     m.linear_acceleration.y,
@@ -673,7 +699,7 @@ def main():
                     m.angular_velocity.x,
                     m.angular_velocity.y,
                     m.angular_velocity.z,
-                ]
+                )
             ),
             queue_size=5000,
         )
@@ -704,14 +730,18 @@ def main():
 
         def target_row(m, store):
             store.append(
-                {
-                    "stamp": m.header.stamp.to_sec(),
-                    "mask": int(m.type_mask),
-                    "position": [m.position.x, m.position.y, m.position.z],
-                    "velocity": [m.velocity.x, m.velocity.y, m.velocity.z],
-                    "yaw": float(m.yaw),
-                    "frame_id": m.header.frame_id,
-                }
+                (
+                    m.header.stamp.to_sec(),
+                    int(m.type_mask),
+                    m.position.x,
+                    m.position.y,
+                    m.position.z,
+                    m.velocity.x,
+                    m.velocity.y,
+                    m.velocity.z,
+                    float(m.yaw),
+                    m.header.frame_id,
+                )
             )
 
         def cloud_row(m):
@@ -970,16 +1000,16 @@ def main():
                 transport_began = time.monotonic()
                 lidar_pub.publish(pack_scan(frame, next_end - 0.1, points))
                 pipeline.append(
-                    [
+                    (
                         next_end,
                         interpolation_s,
                         render[-1],
                         time.monotonic() - transport_began,
                         time.monotonic() - cycle_began,
                         rospy.Time.now().to_sec() - next_end,
-                    ]
+                    )
                 )
-                frames.append([next_end, int((ranges > 0).sum()), len(rays)])
+                frames.append((next_end, int((ranges > 0).sum()), len(rays)))
                 frame += 1
                 next_end += 0.1
             if a.stage == "hover" and now - last_setpoint >= 0.018:
@@ -1047,9 +1077,11 @@ def main():
                         if index < len(goals) and (
                             scan_section_reached(goals[index-1], goals[index], position,
                                                  final=index == len(goals)-1, first=index == 1) if scan_segments else
+                            continuous_waypoint_reached(goals[index-1], accepted_goals[index], position,
+                                                        final=index == len(goals)-1, first=index == 1) if continuous_grid else
                             np.linalg.norm(position - accepted_goals[index]) < 0.5
                         ):
-                            arrivals.append([index, now])
+                            arrivals.append((index, now))
             if (
                 a.stage == "forest"
                 and len(arrivals) == len(goals)
@@ -1064,7 +1096,7 @@ def main():
                 status = "SITL %.1fs mode=%s armed=%s lidar=%d" % (
                     now - start_sim, state.mode, state.armed, frame
                 )
-                if a.stage != "forest" or waypoint_config is None or scan_segments:
+                if a.stage != "forest" or waypoint_config is None or scan_segments or continuous_grid:
                     takeoff_count = int(a.stage == "forest")
                     status += (" legs=%d/%d" if scan_segments else " goals=%d/%d") % (
                         max(0, len(arrivals) - takeoff_count),
@@ -1150,8 +1182,8 @@ def main():
                 world_evidence = assess_world_frame(
                     world_rows,
                     fcu,
-                    world_targets,
-                    fcu_targets,
+                    _expand_targets(world_targets),
+                    _expand_targets(fcu_targets),
                     world_clouds,
                     lio_clouds,
                     local_map,
@@ -1317,6 +1349,7 @@ def main():
         if initial is not None and len(local):
             local[:, 1:4] -= initial
         segment_evidence = None
+        continuous_evidence = None
         if scan_segments:
             trigger_stamp = arrivals[0][1] if arrivals else float("inf")
             segment_evidence = ordered_scan_sections(local, goals, trigger_stamp)
@@ -1328,6 +1361,17 @@ def main():
             write_json(out / "scan_segment_evidence.json", segment_evidence)
             if not segment_evidence["complete"] or not settled:
                 errors.append("Physics did not confirm ordered scan legs and settling in the terminal region")
+                success = False
+        elif continuous_grid:
+            trigger_stamp = arrivals[0][1] if arrivals else float("inf")
+            continuous_evidence = ordered_continuous_waypoints(local, accepted_goals, trigger_stamp)
+            window = local[local[:, 0] >= local[-1, 0] - 3] if len(local) else local
+            settled = (len(window) > 1 and window[-1, 0] - window[0, 0] >= 2.95 and
+                       np.max(np.linalg.norm(window[:, 1:4] - accepted_goals[-1], axis=1)) <= 0.3)
+            continuous_evidence["settled_at_end"] = bool(settled)
+            write_json(out / "continuous_waypoint_evidence.json", continuous_evidence)
+            if not continuous_evidence["complete"] or not settled:
+                errors.append("Physics did not confirm ordered continuous waypoints and settling at the final goal")
                 success = False
         if a.stage == "forest" and collision["status"] == "not_applicable":
             try:
@@ -1421,6 +1465,7 @@ def main():
                 "goals": goals,
                 "accepted_goals": accepted_goals,
                 "scan_segment_evidence": segment_evidence,
+                "continuous_waypoint_evidence": continuous_evidence,
                 "module_alignment": module_info,
                 "native_trigger_sent": trigger_sent,
                 "mission_handover_events": mission_events,
