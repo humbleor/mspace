@@ -1,13 +1,40 @@
 """generateWps grid order, matching EGO generateGridWaypoints."""
 
+import copy
 import json
 from pathlib import Path
 import numpy as np
 
 EPS = 1e-4
 
+AXIS_KEY_PAIRS = (("x", "box_x"), ("y", "box_y"), ("z", "box_z"))
+
+
+def normalize_grid(config, extra_keys=()):
+    """Normalize a grid dict accepting either box_x/box_y/box_z or legacy x/y/z."""
+    if not isinstance(config, dict):
+        raise ValueError("grid must be an object with box_x/box_y/box_z ranges")
+    allowed = {"x", "y", "z", "box_x", "box_y", "box_z", "grid_direction", "waypointDistriFlag"} | set(extra_keys)
+    unknown = set(config) - allowed
+    if unknown:
+        raise ValueError("unexpected grid keys: " + ", ".join(sorted(unknown)))
+    normalized = {}
+    for axis, box_key in AXIS_KEY_PAIRS:
+        has_short = axis in config
+        has_box = box_key in config
+        if has_short == has_box:
+            raise ValueError(f"grid requires exactly one of {box_key} or {axis}")
+        normalized[axis] = copy.deepcopy(config[box_key if has_box else axis])
+    normalized["waypointDistriFlag"] = config.get("waypointDistriFlag", 0)
+    normalized["grid_direction"] = config.get("grid_direction", 0)
+    for key in extra_keys:
+        if key in config:
+            normalized[key] = copy.deepcopy(config[key])
+    return normalized
+
 
 def generate_wps(config):
+    config = normalize_grid(config, extra_keys=("frame",))
     if config.get("waypointDistriFlag", 0) != 0:
         raise ValueError("Grid min/max/step requires waypointDistriFlag=0")
     direction = config.get("grid_direction", 0)
@@ -63,7 +90,7 @@ def generate_wps(config):
 
 
 def load_wps(path):
-    config = json.loads(Path(path).read_text())
+    config = normalize_grid(json.loads(Path(path).read_text()))
     return config, generate_wps(config)
 
 

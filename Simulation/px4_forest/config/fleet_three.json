@@ -3,53 +3,77 @@
     {
       "uav_id": 1,
       "instance": 20,
-      "initial": [
-        0,
-        0,
-        0,
-        0
-      ],
-      "goals": [
-        [
-          1.4,
-          -0.36,
-          1.5
-        ]
-      ]
+      "initial": [-2, 0, 0, 0],
+      "grid": {
+        "frame": "local",
+        "waypointDistriFlag": 0,
+        "grid_direction": 0,
+        "box_x": {
+          "min": 0,
+          "max": 6,
+          "step": 3
+        },
+        "box_y": {
+          "min": 0,
+          "max": 4,
+          "step": 4
+        },
+        "box_z": {
+          "min": 2,
+          "max": 2,
+          "step": 2
+        }
+      }
     },
     {
       "uav_id": 2,
       "instance": 21,
-      "initial": [
-        1.5,
-        2,
-        0,
-        0
-      ],
-      "goals": [
-        [
-          2.5,
-          2,
-          1.5
-        ]
-      ]
+      "initial": [-2, 3, 0, 0],
+      "grid": {
+        "frame": "local",
+        "waypointDistriFlag": 0,
+        "grid_direction": 0,
+        "box_x": {
+          "min": 0,
+          "max": 6,
+          "step": 3
+        },
+        "box_y": {
+          "min": 0,
+          "max": 4,
+          "step": 4
+        },
+        "box_z": {
+          "min": 2,
+          "max": 2,
+          "step": 2
+        }
+      }
     },
     {
       "uav_id": 3,
       "instance": 22,
-      "initial": [
-        1,
-        -2,
-        0,
-        0.4
-      ],
-      "goals": [
-        [
-          2,
-          -2,
-          1.5
-        ]
-      ]
+      "initial": [-2, 8, 0, 0],
+      "grid": {
+        "frame": "local",
+        "waypointDistriFlag": 0,
+        "grid_direction": 0,
+        "box_x": {
+          "min": 0,
+          "max": 6,
+          "step": 3
+        },
+        "box_y": {
+          "min": 0,
+          "max": 4,
+          "step": 4
+        },
+        "box_z": {
+          "min": 2,
+          "max": 2,
+          "step": 2
+        }
+      }
     }
   ]
 }

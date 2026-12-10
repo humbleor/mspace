@@ -41,6 +41,14 @@ from waypoints import (
 from module_launch import prepare_modules
 from collision_evidence import collision_acceptance, ego_acceptance, validate_parameters
 from forest_geometry import geometry_model
+from forest_terrain import (
+    fit_terrain_dem,
+    ground_geometry,
+    prepare_visual_cloud,
+    terrain_roi,
+    terrain_visual_model,
+    write_terrain_stl,
+)
 from fleet_startup import cached_geometry
 from contact_evidence import contact_records, contact_acceptance
 
@@ -298,6 +306,8 @@ def main():
     coverage = None
     T = E = None
     geometry = None
+    terrain_dem = None
+    terrain_stl = None
     if a.stage == "forest":
         waypoint_config = None
         if a.waypoints:
@@ -354,15 +364,42 @@ def main():
                     flush=True,
                 )
                 write_json(out / "geometry_cache.json", cache_info)
+            terrain_dem = fit_terrain_dem(
+                local_map,
+                bounds=terrain_roi(local_map, geometry["colliders"], goals),
+            )
+            if terrain_dem is not None:
+                geometry = ground_geometry(geometry, dem=terrain_dem)
             print("Forest geometry: " + json.dumps(geometry["counts"]), flush=True)
             write_json(out / "forest_geometry.json", geometry)
+        else:
+            terrain_dem = fit_terrain_dem(
+                local_map, bounds=terrain_roi(local_map, None, goals)
+            )
+        if terrain_dem is not None:
+            terrain_stl = out / "forest_terrain.stl"
+            tri_count = write_terrain_stl(terrain_dem, terrain_stl)
+            print(
+                "Forest terrain CSF mesh: %d triangles (%d ground pts), z=[%.2f, %.2f] m"
+                % (
+                    tri_count,
+                    terrain_dem["stats"]["classified_ground_points"],
+                    terrain_dem["stats"]["z_min_m"],
+                    terrain_dem["stats"]["z_max_m"],
+                ),
+                flush=True,
+            )
         if a.gui in ("both", "rviz"):
-            # Display-only thinning; the sensor BVH retains the complete map.
+            # ROI-focused display cloud; the sensor BVH retains the complete map.
+            vis_bounds = terrain_roi(
+                local_map,
+                geometry["colliders"] if geometry else None,
+                goals,
+                margin=8.0,
+            )
             np.save(
                 out / "visual_map.npy",
-                local_map[:: max(1, int(np.ceil(len(local_map) / 200000)))].astype(
-                    "<f4"
-                ),
+                prepare_visual_cloud(local_map, bounds=vis_bounds),
             )
         templates = templates_from_bag(
             a.template_bag,
@@ -394,7 +431,14 @@ def main():
         )
         write_json(out / "module_alignment.json", module_info)
     gazebo = prepare_model(
-        px4, out, plugin, ports, a.instance, gps=a.stage == "hover", speed=a.speed
+        px4,
+        out,
+        plugin,
+        ports,
+        a.instance,
+        gps=a.stage == "hover",
+        speed=a.speed,
+        ground_visual=terrain_stl is None,
     )
     env = os.environ.copy()
     env["PATH"] = ":".join(
@@ -405,7 +449,11 @@ def main():
         ROS_IP="127.0.0.1",
         ROS_HOME=str(out / "ros_home"),
         GAZEBO_MASTER_URI="http://127.0.0.1:%d" % ports["gazebo"],
-        GAZEBO_MODEL_PATH=str(gazebo / "models") + ":/usr/share/gazebo-11/models",
+        GAZEBO_MODEL_PATH=(
+            (str(out / "models") + ":" if terrain_stl is not None else "")
+            + str(gazebo / "models")
+            + ":/usr/share/gazebo-11/models"
+        ),
         GAZEBO_PLUGIN_PATH=str(px4 / "build/px4_sitl_default/build_gazebo")
         + ":/opt/ros/noetic/lib",
         PX4_SIM_MODEL="iris",
@@ -856,6 +904,30 @@ def main():
             time.sleep(0.05)
         with lock:
             initial = np.asarray(truth[-1][1:4])
+        if terrain_stl is not None:
+            # Visual-only undulating forest floor aligned to the settled physical origin.
+            from gazebo_msgs.srv import SpawnModel
+            from geometry_msgs.msg import Pose
+
+            t_root = ET.Element("sdf", version="1.6")
+            t_model = terrain_visual_model(terrain_stl, initial)
+            t_root.append(t_model)
+            t_xml = ET.tostring(t_root, encoding="unicode")
+            (out / "forest_terrain.sdf").write_text(t_xml)
+            world = ET.parse(out / "forest.world")
+            world.getroot().find("world").append(t_model)
+            world.write(out / "forest.world", encoding="unicode")
+            rospy.wait_for_service("/gazebo/spawn_sdf_model", timeout=30)
+            pose = Pose()
+            pose.orientation.w = 1
+            spawned_terrain = rospy.ServiceProxy("/gazebo/spawn_sdf_model", SpawnModel)(
+                "forest_terrain_visual", t_xml, "", pose, "world"
+            )
+            if not spawned_terrain.success:
+                raise RuntimeError(
+                    "Forest terrain visual spawn failed: "
+                    + spawned_terrain.status_message
+                )
         if tree_enabled:
             # Fit in navigation-local coordinates, spawn only after the actual
             # settled physical origin is known. Persist the exact same world.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only ROS visualization feeds, isolated from sensor and flight loops."""
 
-import argparse, json, time, copy, threading
+import argparse, json, sys, time, copy, threading
 from pathlib import Path
 import numpy as np
 import rospy, tf2_ros
@@ -12,21 +12,33 @@ from geometry_msgs.msg import PoseStamped, TransformStamped, Point
 from visualization_msgs.msg import Marker, MarkerArray
 from mavros_msgs.msg import State
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from forest_terrain import height_ramp_rgb
+
 
 def make_cloud(points):
-    xyz = np.asarray(points, dtype="<f4")
+    xyz = np.asarray(points, dtype="<f4").reshape(-1, 3)
+    rgb = height_ramp_rgb(xyz[:, 2])
+    packed_rgb = (
+        (rgb[:, 0].astype(np.uint32) << 16)
+        | (rgb[:, 1].astype(np.uint32) << 8)
+        | rgb[:, 2].astype(np.uint32)
+    ).view("<f4")
+    buf = np.empty((len(xyz), 4), dtype="<f4")
+    buf[:, :3] = xyz
+    buf[:, 3] = packed_rgb
     return PointCloud2(
         header=Header(frame_id="world"),
         height=1,
         width=len(xyz),
         fields=[
             PointField(name=n, offset=i * 4, datatype=PointField.FLOAT32, count=1)
-            for i, n in enumerate(("x", "y", "z"))
+            for i, n in enumerate(("x", "y", "z", "rgb"))
         ],
         is_bigendian=False,
-        point_step=12,
-        row_step=12 * len(xyz),
-        data=xyz.tobytes(),
+        point_step=16,
+        row_step=16 * len(xyz),
+        data=buf.tobytes(),
         is_dense=True,
     )
 
@@ -81,8 +93,9 @@ def main():
         m.pose.position.x, m.pose.position.y, m.pose.position.z = pos
         m.pose.orientation.w = 1
         m.scale.x = m.scale.y = m.scale.z = 0.22
-        m.color.r = 1
-        m.color.g = 0.65
+        m.color.r = 0.92
+        m.color.g = 0.35
+        m.color.b = 0.05
         m.color.a = 1
         markers.markers.append(m)
         t = copy.deepcopy(m)
@@ -91,6 +104,9 @@ def main():
         t.text = "Takeoff" if i == 0 else str(i)
         t.scale.z = 0.28
         t.pose.position.z += 0.35
+        t.color.r = 0.12
+        t.color.g = 0.14
+        t.color.b = 0.18
         markers.markers.append(t)
     goals_pub.publish(markers)
     latest = {}
@@ -166,8 +182,9 @@ def main():
             m.scale.x = 0.65
             m.scale.y = 0.16
             m.scale.z = 0.16
-            m.color.b = 1
-            m.color.g = 0.65
+            m.color.r = 0.05
+            m.color.g = 0.32
+            m.color.b = 0.88
             m.color.a = 1
             t = Marker(
                 header=pose.header,
@@ -181,8 +198,10 @@ def main():
             t.pose.orientation.x = t.pose.orientation.y = t.pose.orientation.z = 0
             t.pose.orientation.w = 1
             t.scale.z = 0.25
+            t.color.r = 0.05
+            t.color.g = 0.45
+            t.color.b = 0.18
             t.color.a = 1
-            t.color.g = 1
             t.text = (
                 (state.mode + " / " + ("ARMED" if state.armed else "DISARMED"))
                 if state

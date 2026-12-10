@@ -5,15 +5,16 @@ PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 usage() {
   cat <<'HELP'
-Usage: bash Simulation/prepare_scene.sh [options]
-  --bag PATH          Input Mid-360 bag (default: ~/data/flight_20261129-132024_merged.bag).
-  --output PATH       New or empty output directory (default: unique artifacts/forest_lio/scene_*).
-  --duration SECONDS  Replay duration from first raw sensor record (default: 192.8).
-  --rate NUMBER       Bag playback rate (default: 0.5).
-  --map-window A B    Map/capture interval from bag start, seconds (default: 40 195).
-  --window A B        Reference route interval from bag start, seconds (default: 125 155).
-  -h, --help          Show help without loading ROS.
-Review --duration, --map-window, --window and topics when changing input bags.
+Usage: bash Simulation/prepare_scene.sh --bag PATH [options]
+  --bag PATH           Input Mid-360 bag (required).
+  --output PATH        New or empty output directory (default: unique artifacts/forest_lio/scene_*).
+  --duration SECONDS   Replay duration from first raw sensor record (default: full bag).
+  --rate NUMBER        Bag playback rate (default: 0.5).
+  --map-window A B     Map/capture interval from bag start, seconds (default: full replay).
+  --window A B         Reference route interval from bag start, seconds (default: full bag or map-window).
+  --lidar-topic TOPIC  Livox CustomMsg topic (optional; forwarded to audit and replay).
+  --imu-topic TOPIC    IMU topic (optional; forwarded to audit and replay).
+  -h, --help           Show help without loading ROS.
 Relative paths refer to the project root.
 Environment: ROS_SETUP, LIVOX_WORKSPACE.
 HELP
@@ -27,12 +28,14 @@ need_values() {
         [[ -n "$value" && "$value" != --* ]] || die "$1 needs $count value(s)"
     done
 }
-bag="$HOME/data/flight_20261129-132024_merged.bag"
+bag=""
 output=""
-duration=192.8
+duration=""
 rate=.5
-map_window=(40 195)
-route_window=(125 155)
+map_window=()
+route_window=()
+lidar_topic=""
+imu_topic=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --bag) need_values 1 "$@"; bag="$2"; shift 2 ;;
@@ -41,10 +44,13 @@ while [[ $# -gt 0 ]]; do
         --rate) need_values 1 "$@"; rate="$2"; shift 2 ;;
         --map-window) need_values 2 "$@"; map_window=("$2" "$3"); shift 3 ;;
         --window) need_values 2 "$@"; route_window=("$2" "$3"); shift 3 ;;
+        --lidar-topic) need_values 1 "$@"; lidar_topic="$2"; shift 2 ;;
+        --imu-topic) need_values 1 "$@"; imu_topic="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) usage; die "Unknown option: $1" ;;
     esac
 done
+[[ -n "$bag" ]] || { usage; die "Missing required --bag PATH"; }
 cd "$PROJECT_ROOT"
 bag="$(realpath -m -- "$bag")"
 output="$(realpath -m -- "${output:-artifacts/forest_lio/scene_$(date +%Y%m%d_%H%M%S)_$$}")"
@@ -63,32 +69,59 @@ set -u
 export OPENBLAS_NUM_THREADS=1
 export OMP_NUM_THREADS=4
 export DISABLE_ROS1_EOL_WARNINGS=1
-python3 - "$duration" "$rate" "${map_window[@]}" "${route_window[@]}" <<'PY'
+python3 - "$duration" "$rate" "${map_window[0]:-}" "${map_window[1]:-}" "${route_window[0]:-}" "${route_window[1]:-}" <<'PY'
 import math
 import sys
+dur_s, rate_s, ma_s, mb_s, ra_s, rb_s = sys.argv[1:7]
 try:
-    duration, rate, ma, mb, ra, rb = map(float, sys.argv[1:])
-    if not all(math.isfinite(v) for v in (duration, rate, ma, mb, ra, rb)):
-        raise ValueError("Parameters must be finite")
-    if duration <= 0 or rate <= 0 or not 0 <= ma <= ra < rb <= mb:
-        raise ValueError("Require positive duration/rate and 0 <= map-start <= route-start < route-end <= map-end")
+    rate = float(rate_s)
+    if not math.isfinite(rate) or rate <= 0:
+        raise ValueError("Require positive finite --rate")
+    if dur_s:
+        dur = float(dur_s)
+        if not math.isfinite(dur) or dur <= 0:
+            raise ValueError("Require positive finite --duration")
+    ma = mb = ra = rb = None
+    if ma_s or mb_s:
+        ma, mb = float(ma_s), float(mb_s)
+        if not (math.isfinite(ma) and math.isfinite(mb) and 0 <= ma < mb):
+            raise ValueError("Require 0 <= map-start < map-end")
+    if ra_s or rb_s:
+        ra, rb = float(ra_s), float(rb_s)
+        if not (math.isfinite(ra) and math.isfinite(rb) and 0 <= ra < rb):
+            raise ValueError("Require 0 <= route-start < route-end")
+    if ma is not None and ra is not None and not (ma <= ra < rb <= mb):
+        raise ValueError("Require map-start <= route-start < route-end <= map-end")
 except ValueError as exc:
     sys.exit(str(exc))
 PY
-bag_start="$(python3 -c 'import rosbag,sys; b=rosbag.Bag(sys.argv[1]); print(b.get_start_time()); b.close()' "$bag")"
+read -r bag_start bag_duration <<EOF
+$(python3 -c 'import rosbag,sys; b=rosbag.Bag(sys.argv[1]); s=b.get_start_time(); e=b.get_end_time(); b.close(); print(s, max(0.0, e-s))' "$bag")
+EOF
+if [[ ${#route_window[@]} -eq 0 ]]; then
+    if [[ ${#map_window[@]} -eq 2 ]]; then
+        route_window=("${map_window[0]}" "${map_window[1]}")
+    elif [[ -n "${bag_duration:-}" ]]; then
+        route_window=(0 "$bag_duration")
+    fi
+fi
 printf 'Project: %s\nBag: %s\nOutput: %s\n' "$PROJECT_ROOT" "$bag" "$output"
 run_step() {
     printf 'Command:'; printf ' %q' "$@"; printf '\n'
     "$@"
 }
-run_step python3 "$PROJECT_ROOT/Simulation/run.py" audit "$bag" --output "$output/audit"
-run_step python3 "$PROJECT_ROOT/Simulation/run.py" replay "$bag" \
---output "$output/replay" --duration "$duration" --rate "$rate" \
---capture-clouds --map-window "${map_window[@]}"
-run_step python3 "$PROJECT_ROOT/Simulation/run.py" coverage "$output/replay/observations.bag" \
---output "$output/coverage"
-run_step python3 "$PROJECT_ROOT/Simulation/run.py" prepare-scene \
---replay "$output/replay" --coverage "$output/coverage/coverage.npz" \
---window "${route_window[@]}" --bag-start "$bag_start" --output "$output/scene.json"
+topic_args=()
+[[ -n "$lidar_topic" ]] && topic_args+=(--lidar-topic "$lidar_topic")
+[[ -n "$imu_topic" ]] && topic_args+=(--imu-topic "$imu_topic")
+replay_args=(--output "$output/replay" --rate "$rate" --capture-clouds)
+[[ -n "$duration" ]] && replay_args+=(--duration "$duration")
+[[ ${#map_window[@]} -eq 2 ]] && replay_args+=(--map-window "${map_window[@]}")
+scene_args=(--replay "$output/replay" --coverage "$output/coverage/coverage.npz" --bag-start "$bag_start" --output "$output/scene.json")
+[[ ${#route_window[@]} -eq 2 ]] && scene_args+=(--window "${route_window[@]}")
+
+run_step python3 "$PROJECT_ROOT/Simulation/run.py" audit "$bag" --output "$output/audit" "${topic_args[@]}"
+run_step python3 "$PROJECT_ROOT/Simulation/run.py" replay "$bag" "${replay_args[@]}" "${topic_args[@]}"
+run_step python3 "$PROJECT_ROOT/Simulation/run.py" coverage "$output/replay/observations.bag" --output "$output/coverage"
+run_step python3 "$PROJECT_ROOT/Simulation/run.py" prepare-scene "${scene_args[@]}"
 printf '\nScene: %s/scene.json\nNext (run from project root):\n' "$output"
 printf 'bash Simulation/start.sh short --scene %q --template-bag %q\n' "$output/scene.json" "$bag"

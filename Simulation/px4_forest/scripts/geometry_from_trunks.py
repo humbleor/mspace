@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 from forest_geometry import geometry_model
+from forest_terrain import ground_geometry
 
 REQUIRED = (
     "id",
@@ -222,6 +223,8 @@ def geometry_from_trunks(
     transform_from_source=False,
     assume_local_frame=False,
     min_observations=2,
+    ground_trunks=True,
+    max_ground_extension=2.2,
 ):
     scene = json.loads(Path(scene_path).read_text())
     if local_map is None:
@@ -241,6 +244,10 @@ def geometry_from_trunks(
     )
     geometry["parameters"]["min_observations"] = min_observations
     geometry["scene"] = str(Path(scene_path).resolve())
+    if ground_trunks:
+        geometry = ground_geometry(
+            geometry, local_map=local_map, max_extension=max_ground_extension
+        )
     return geometry
 
 
@@ -272,6 +279,17 @@ def main():
         default=2,
         help="Drop tracks seen by fewer batches (default 2)",
     )
+    parser.add_argument(
+        "--no-ground-trunks",
+        action="store_true",
+        help="Keep raw observed online trunk segments without terrain grounding",
+    )
+    parser.add_argument(
+        "--max-ground-extension",
+        type=float,
+        default=2.2,
+        help="Maximum downward trunk extension to local forest terrain in metres (default 2.2)",
+    )
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Use a new output directory")
@@ -286,6 +304,8 @@ def main():
         transform_from_source=args.transform_from_source,
         assume_local_frame=args.assume_local_frame,
         min_observations=args.min_observations,
+        ground_trunks=not args.no_ground_trunks,
+        max_ground_extension=args.max_ground_extension,
     )
     args.output.mkdir(parents=True)
     (args.output / "geometry.json").write_text(json.dumps(geometry, indent=2) + "\n")

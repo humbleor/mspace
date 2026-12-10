@@ -28,7 +28,7 @@
 └── ws_livox/                       # 已构建的 Livox 驱动工作区
 ```
 
-`artifacts/` 默认由 Git 忽略。Mid-360 模板 bag 需自行准备，默认放在 `~/data/`。
+`artifacts/` 默认由 Git 忽略。Mid-360 模板 bag 需自行准备（实机 `topiclistOS0.sh` 默认录包到 `~/data/`；`start.sh` 不传 `--template-bag` 时的示例回退路径为 `~/bagfiles/yxb_20260208-104116.bag`）。
 
 ## 2. 环境与构建
 
@@ -73,22 +73,22 @@ python3 Scripts/merge_bags.py \
 
 ```bash
 cd ~/workspace/mspace
-BAG="$HOME/bagfiles/yxb_20260208-104116.bag"
+BAG="$HOME/data/<你的录包>.bag"
 DATA="artifacts/forest_lio/scene_$(date +%Y%m%d_%H%M%S)"
 bash Simulation/prepare_scene.sh --bag "$BAG" --output "$DATA"
 ```
 
-不传参数时使用示例 bag，并自动创建带时间和 PID 的输出目录。完成后打印 `scene.json` 路径和短程启动命令，不自动启动飞行。
+`--bag` 为必填参数；不传 `--output` 时自动创建带时间和 PID 的输出目录。不传时间窗口时默认回放整段 bag 并用完整区间建图与提取场景；如需截取指定飞行段或更换雷达/IMU 话题，可按需追加可选参数（全部选项见 `bash Simulation/prepare_scene.sh --help`）：
 
-默认参数针对该 bag：
-
-| 参数 | 含义 |
+| 可选参数 | 说明 |
 | --- | --- |
-| `--map-window 40 195` | 仅积累 bag 起点后 40～195 秒的地图与观测，LIO 仍从首条原始数据初始化 |
-| `--duration 192.8` | 从首条原始雷达/IMU记录起回放 192.8 秒，该 bag 中终点约为起点后 194.932 秒 |
-| `--window 125 155` | 从 bag 起点后 125～155 秒的估计轨迹提取场景坐标系和参考目标 |
+| `--duration SECONDS` | 从首条原始雷达/IMU 记录起回放的时长（默认整段 bag） |
+| `--map-window A B` | 仅积累 bag 起点后 `A～B` 秒的地图与观测（默认整段回放） |
+| `--window A B` | 从 bag 起点后 `A～B` 秒的估计轨迹提取场景坐标系和参考目标（默认跟随 `--map-window` 或整段 bag） |
+| `--lidar-topic` / `--imu-topic` | 指定非默认雷达或 IMU 话题（如 `/uav1/livox/lidar_192_168_2_174`） |
+| `--rate NUMBER` | 回放倍速（默认 `0.5`） |
 
-这些窗口来自既有实验选择，不会自动识别飞行阶段。可通过同名参数调整，`--rate` 控制回放倍速（默认 0.5）；全部选项见 `bash Simulation/prepare_scene.sh --help`。
+完成后打印 `scene.json` 路径和短程启动命令，不自动启动飞行。
 
 场景文件引用生成的地图和覆盖文件，移动数据时需同步核对路径。换 bag 还需核对话题与坐标；PX4 传感器模板默认取模板 bag 的 `/livox/lidar_192_168_2_181` 话题和 40～120 秒窗口，其他话题后缀用 `--template-topic` 指定，并可用 `--template-window START END` 改窗口（真实飞行常见 `/uav1/livox/lidar_192_168_2_174`）。详细工具用法见 [森林数据与 LIO 说明](forest_lio/README.md)。
 
@@ -101,21 +101,24 @@ bash Simulation/prepare_scene.sh --bag "$BAG" --output "$DATA"
 ```bash
 SCENE="$DATA/scene.json"
 bash Simulation/start.sh short --scene "$SCENE" --template-bag "$BAG" # 起飞 + 场景首个目标，90 秒
-bash Simulation/start.sh small --scene "$SCENE" --template-bag "$BAG" # 六目标网格，180 秒
-bash Simulation/start.sh full  --scene "$SCENE" --template-bag "$BAG" # 15 点网格，600 秒
+bash Simulation/start.sh small --scene "$SCENE" --template-bag "$BAG" # 6 点网格，180 秒
+bash Simulation/start.sh full  --scene "$SCENE" --template-bag "$BAG" # 16 点网格，600 秒
 ```
 
-当前本地 `003` 网格对齐场景的 `full` 启动命令（这些输入不随仓库提供）：
+指定自定义雷达话题并复用已提取树干几何（这些输入不随仓库提供）：
 
 ```bash
 cd ~/workspace/mspace
-SCENE=artifacts/forest_lio/003_grid_aligned_20261116/scene.json
-BAG=artifacts/forest_lio/003_full_20261116/003_scan_template.bag
-bash Simulation/start.sh full --scene "$SCENE" --template-bag "$BAG" --speed 0.2
+SCENE="artifacts/forest_lio/<你的场景目录>/scene.json"
+BAG="$HOME/data/<你的模板>.bag"
+GEOMETRY="artifacts/forest_lio/<你的场景目录>/online_geometry/geometry.json"
 
-# 
-GEOMETRY=artifacts/px4_forest/full_20261130_213452_423596/forest_geometry.json
-bash Simulation/start.sh full --scene "$SCENE" --template-bag "$BAG" --speed 0.2 --forest-geometry "$GEOMETRY"
+bash Simulation/start.sh full \
+  --scene "$SCENE" \
+  --template-bag "$BAG" \
+  --template-topic /uav1/livox/lidar_192_168_2_174 \
+  --forest-geometry "$GEOMETRY" \
+  --speed 0.5
 ```
 
 换终端后重新设置 `SCENE` 和 `BAG`。脚本会自动加载 ROS、Livox 和项目环境。可在单机命令末尾加 `--dry-run` 检查输入，不启动进程。不传场景和 bag 时才使用默认路径 `artifacts/forest_lio/route_125_155.json` 和 `~/bagfiles/yxb_20260208-104116.bag`，缺失时不会自动生成；省略模式等同于 `full`。
@@ -139,19 +142,21 @@ bash Simulation/start.sh --help          # 查看全部选项
 
 ### 多机 PX4 SITL
 
-用上面设置的 `SCENE`、`BAG` 和仓库内的双机配置启动共享世界，再按需扩展机数：
+用上面设置的 `SCENE`、`BAG` 启动共享世界（`--fleet` 省略时默认使用 `Simulation/px4_forest/config/fleet_two.json`），再按需扩展机数：
 
 ```bash
-bash Simulation/start.sh swarm --fleet Simulation/px4_forest/config/fleet_two.json \
+bash Simulation/start.sh swarm \
   --scene "$SCENE" --template-bag "$BAG" \
-  --output "artifacts/px4_forest/two_forest_$(date +%Y%m%d_%H%M%S)" --duration 600 --speed 0.25
+  --output "artifacts/px4_forest/two_forest_$(date +%Y%m%d_%H%M%S)" --duration 180 --speed 0.25
 ```
 
 加 `--use-bridge` 可使用 TCP 前驱链与 UDP 单机轨迹，不加则走 ROS 直连。每次运行的端口写入 `manifest.json`。
 
 `--use-bridge` 用于 forest 阶段；hover 不启动 EGO，传入该组合会报错。桥只承载轨迹，状态/readiness 等仍使用本次共享 ROS Master 下的话题。
 
-双机示例起点为 `(0,0,0)` / `(0,5,0)`，每机根据自己的 `grid` 范围和步长生成航点；也可改用显式 `goals`，两者二选一。三机改用 `config/fleet_three.json`。多机入口默认同时启动 RViz 和 Gazebo，可用 `--gui gazebo` / `--gui rviz` 只开一个窗口，或 `--gui none` 无窗口运行；每机独立雷达/IMU、LIO、MAVROS 和规划控制链。配置、坐标、速度、验收与验证边界见 [多机说明](px4_forest/docs/fleet.md)。
+双机示例 [fleet_two.json](px4_forest/config/fleet_two.json) 起点为 `[-2, 0, 0, 0]` / `[-2, 3, 0, 0]`，三机示例 [fleet_three.json](px4_forest/config/fleet_three.json) 为 `[-2, 0, 0, 0]` / `[-2, 3, 0, 0]` / `[-2, -4, 0, 0]`（追加 `--fleet Simulation/px4_forest/config/fleet_three.json` 即可启动）。每机 `grid` 使用 `box_x / box_y / box_z`（向下兼容 `x / y / z`）与 `frame: "local"`（按 `initial` 平移，要求 `yaw = 0`）或 `"world"` 自动生成航点，也可改用显式 `goals`，两者二选一。
+
+单机与多机森林模式启动时均会自动根据点云生成 CSF 视觉地形网格并向下延伸补齐 Mid-360 盲区内的接地树干段（`trunk_ground`，参与物理碰撞）；多机森林模式默认在各机 `z = 0` 出生点脚下清理 `r <= 0.55 m, z <= 0.35 m` 的低矮草皮点以防雷达被地面面元遮挡（不动 `z > 0.35 m` 障碍物，可用 `--no-clear-takeoff-pads` 关闭）。多机入口默认同时启动 RViz 和 Gazebo，可用 `--gui gazebo` / `--gui rviz` 只开一个窗口，或 `--gui none` 无窗口运行；每机独立雷达/IMU、LIO、MAVROS 和规划控制链。配置、坐标、速度、验收与验证边界见 [多机说明](px4_forest/docs/fleet.md)。
 
 ## 5. 查看结果
 

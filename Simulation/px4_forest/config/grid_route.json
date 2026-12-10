@@ -1,17 +1,17 @@
 {
   "waypointDistriFlag": 0,
   "grid_direction": 0,
-  "x": {
+  "box_x": {
     "min": 0,
     "max": 25,
     "step": 8
   },
-  "y": {
+  "box_y": {
     "min": 0,
     "max": 25,
     "step": 8
   },
-  "z": {
+  "box_z": {
     "min": 2,
     "max": 2,
     "step": 1

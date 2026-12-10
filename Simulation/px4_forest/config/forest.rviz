@@ -18,10 +18,10 @@ Toolbars:
 Visualization Manager:
   Class: ""
   Displays:
-    - Alpha: 0.3499999940395355
+    - Alpha: 0.4000000059604645
       Cell Size: 1
       Class: rviz/Grid
-      Color: 100; 110; 120
+      Color: 215; 220; 226
       Enabled: true
       Line Style:
         Line Width: 0.029999999329447746
@@ -36,17 +36,17 @@ Visualization Manager:
       Plane Cell Count: 40
       Reference Frame: <Fixed Frame>
       Value: true
-    - Alpha: 0.6499999761581421
+    - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
-        Max Value: 26.31678581237793
-        Min Value: -3.4366114139556885
-        Value: true
+        Max Value: 12
+        Min Value: -1
+        Value: false
       Axis: Z
       Channel Name: intensity
       Class: rviz/PointCloud2
       Color: 80; 180; 110
-      Color Transformer: AxisColor
+      Color Transformer: RGB8
       Decay Time: 0
       Enabled: true
       Invert Rainbow: false
@@ -64,7 +64,7 @@ Visualization Manager:
       Use Fixed Frame: true
       Use rainbow: true
       Value: true
-    - Alpha: 1
+    - Alpha: 0.75
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
         Max Value: 10
@@ -73,10 +73,10 @@ Visualization Manager:
       Axis: Z
       Channel Name: intensity
       Class: rviz/PointCloud2
-      Color: 255; 230; 100
+      Color: 210; 40; 120
       Color Transformer: FlatColor
       Decay Time: 0
-      Enabled: true
+      Enabled: false
       Invert Rainbow: false
       Max Color: 255; 255; 255
       Min Color: 0; 0; 0
@@ -91,7 +91,7 @@ Visualization Manager:
       Unreliable: false
       Use Fixed Frame: true
       Use rainbow: true
-      Value: true
+      Value: false
     - Alpha: 1
       Autocompute Intensity Bounds: true
       Autocompute Value Bounds:
@@ -123,13 +123,13 @@ Visualization Manager:
     - Alpha: 1
       Buffer Length: 1
       Class: rviz/Path
-      Color: 70; 190; 255
+      Color: 20; 95; 220
       Enabled: true
       Head Diameter: 0.30000001192092896
       Head Length: 0.20000000298023224
       Length: 0.30000001192092896
-      Line Style: Lines
-      Line Width: 0.03500000014901161
+      Line Style: Billboards
+      Line Width: 0.1
       Name: Physical trajectory
       Offset:
         X: 0
@@ -147,13 +147,13 @@ Visualization Manager:
     - Alpha: 1
       Buffer Length: 1
       Class: rviz/Path
-      Color: 255; 150; 40
+      Color: 230; 95; 10
       Enabled: true
       Head Diameter: 0.30000001192092896
       Head Length: 0.20000000298023224
       Length: 0.30000001192092896
-      Line Style: Lines
-      Line Width: 0.03500000014901161
+      Line Style: Billboards
+      Line Width: 0.1
       Name: LIO trajectory
       Offset:
         X: 0
@@ -171,13 +171,13 @@ Visualization Manager:
     - Alpha: 1
       Buffer Length: 1
       Class: rviz/Path
-      Color: 80; 230; 110
+      Color: 0; 150; 120
       Enabled: true
       Head Diameter: 0.30000001192092896
       Head Length: 0.20000000298023224
       Length: 0.30000001192092896
-      Line Style: Lines
-      Line Width: 0.03500000014901161
+      Line Style: Billboards
+      Line Width: 0.1
       Name: PX4 EKF trajectory
       Offset:
         X: 0
@@ -215,7 +215,7 @@ Visualization Manager:
       Marker Topic: /uav_1_ego_planner_node/optimal_list
       Name: EGO planned trajectory
       Namespaces:
-        {}
+        "": true
       Queue Size: 10
       Value: true
     - Class: rviz/Marker
@@ -223,7 +223,7 @@ Visualization Manager:
       Marker Topic: /uav_1_ego_planner_node/global_list
       Name: EGO global reference
       Namespaces:
-        {}
+        "": true
       Queue Size: 10
       Value: true
     - Class: rviz/Marker
@@ -236,7 +236,7 @@ Visualization Manager:
       Value: true
   Enabled: true
   Global Options:
-    Background Color: 35; 40; 48
+    Background Color: 255; 255; 255
     Default Light: true
     Fixed Frame: world
     Frame Rate: 20
@@ -250,7 +250,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz/Orbit
-      Distance: 18.098905563354492
+      Distance: 28.909515380859375
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
@@ -258,17 +258,17 @@ Visualization Manager:
         Value: false
       Field of View: 0.7853981852531433
       Focal Point:
-        X: 2.5313775539398193
-        Y: 0.1859048306941986
-        Z: 2.5052106380462646
+        X: 6.143335342407227
+        Y: 2.8239798545837402
+        Z: 4.217439651489258
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
       Near Clip Distance: 0.009999999776482582
-      Pitch: 0.9099999070167542
+      Pitch: 1.0050002336502075
       Target Frame: world
-      Yaw: 3.1499998569488525
+      Yaw: 3.1450016498565674
     Saved: ~
 Window Geometry:
   Displays:
@@ -280,5 +280,5 @@ Window Geometry:
   Views:
     collapsed: false
   Width: 1300
-  X: 422
-  Y: 666
+  X: 60
+  Y: 60

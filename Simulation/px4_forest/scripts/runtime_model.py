@@ -11,6 +11,51 @@ def precise_timeout_scaling(startup_text):
     )
 
 
+def _write_collision_only_ground_model(models_root):
+    """Write a Gazebo ground_plane model with identical physics and no visual."""
+    model_dir = Path(models_root) / "ground_plane_collision"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "model.config").write_text(
+        '<?xml version="1.0"?>\n'
+        "<model>\n"
+        "  <name>ground_plane_collision</name>\n"
+        "  <version>1.0</version>\n"
+        '  <sdf version="1.5">model.sdf</sdf>\n'
+        "  <description>Collision-only flat takeoff plane at z=0.</description>\n"
+        "</model>\n"
+    )
+    (model_dir / "model.sdf").write_text(
+        '<?xml version="1.0" ?>\n'
+        '<sdf version="1.5">\n'
+        '  <model name="ground_plane">\n'
+        "    <static>true</static>\n"
+        '    <link name="link">\n'
+        '      <collision name="collision">\n'
+        "        <geometry>\n"
+        "          <plane>\n"
+        "            <normal>0 0 1</normal>\n"
+        "            <size>100 100</size>\n"
+        "          </plane>\n"
+        "        </geometry>\n"
+        "        <surface>\n"
+        "          <contact>\n"
+        "            <collide_bitmask>0xffff</collide_bitmask>\n"
+        "          </contact>\n"
+        "          <friction>\n"
+        "            <ode>\n"
+        "              <mu>100</mu>\n"
+        "              <mu2>50</mu2>\n"
+        "            </ode>\n"
+        "          </friction>\n"
+        "        </surface>\n"
+        "      </collision>\n"
+        "    </link>\n"
+        "  </model>\n"
+        "</sdf>\n"
+    )
+    return model_dir
+
+
 def prepare_model(
     px4,
     out,
@@ -23,6 +68,7 @@ def prepare_model(
     pose=None,
     sensor_prefix=None,
     physics_speed=None,
+    ground_visual=True,
 ):
     gazebo = px4 / "Tools/sitl_gazebo"
     subprocess.run(
@@ -76,7 +122,12 @@ def prepare_model(
     ET.SubElement(physics, "real_time_update_rate").text = "250"
     ET.SubElement(physics, "real_time_factor").text = "1"
     ET.SubElement(w, "gravity").text = "0 0 -9.81"
-    for uri in ("model://ground_plane", "model://sun"):
+    if ground_visual:
+        ground_uri = "model://ground_plane"
+    else:
+        _write_collision_only_ground_model(Path(out) / "models")
+        ground_uri = "model://ground_plane_collision"
+    for uri in (ground_uri, "model://sun"):
         ET.SubElement(ET.SubElement(w, "include"), "uri").text = uri
     gui = ET.SubElement(w, "gui", fullscreen="0")
     camera = ET.SubElement(gui, "camera", name="user_camera")

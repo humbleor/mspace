@@ -78,7 +78,7 @@ catkin_make --source Modules/ego_planner_swarm --build build/ego_planner_swarm
 
 单机 / 多机森林场景规划与雷达机间检测仿真的环境加载、地图准备和启动命令，见 [EGO-Swarm 规划仿真说明](Modules/ego_planner_swarm/README_simulation.md)。
 
-包含 Fast-LIO2 的森林传感器闭环与 PX4/Gazebo 物理闭环见第 8 节。
+包含 Fast-LIO2 的森林传感器闭环与 PX4/Gazebo 物理闭环见第 7 节。
 
 ## 5. 实机部署
 
@@ -154,7 +154,7 @@ CHECK_ONLY=1 ./topiclistOS0.sh   # 先看会录哪些话题，不写文件
 
 ```bash
 bash Simulation/start.sh short # 短程检查
-bash Simulation/start.sh       # 完整 15 点任务
+bash Simulation/start.sh       # 完整 16 点网格任务
 ```
 
 首次使用或更换数据时，先按 [统一仿真说明](Simulation/README.md) 完成数据准备；默认启动所需的地图和场景文件不随仓库提供。

@@ -5,9 +5,10 @@ PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 usage() {
   cat <<'HELP'
 Usage: bash Simulation/start.sh [full|small|short|hover|swarm|test|build] [options]
-  full   Default: original generateWps 15-point grid, Gazebo + RViz.
+  full   Default: original generateWps 16-point grid, Gazebo + RViz.
   small  Six-point grid.   short  Takeoff + first scene goal.
-  swarm  N-UAV shared-world run: --fleet CONFIG --output DIR [--stage hover|forest].
+  swarm  N-UAV shared-world run: [--fleet CONFIG] --output DIR [--stage hover|forest].
+         --fleet defaults to Simulation/px4_forest/config/fleet_two.json.
          Add --use-bridge for TCP/UDP trajectory transport in forest mode.
          Defaults to RViz + Gazebo; --gui none disables windows.
          Other arguments are passed to: python3 Simulation/run.py px4 swarm --help

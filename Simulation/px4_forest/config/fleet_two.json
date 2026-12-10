@@ -3,26 +3,22 @@
     {
       "uav_id": 1,
       "instance": 20,
-      "initial": [
-        0,
-        0,
-        0,
-        0
-      ],
+      "initial": [-2, 0, 0, 0],
       "grid": {
+        "frame": "local",
         "waypointDistriFlag": 0,
         "grid_direction": 0,
-        "x": {
+        "box_x": {
           "min": 0,
-          "max": 9,
+          "max": 6,
+          "step": 3
+        },
+        "box_y": {
+          "min": 0,
+          "max": 4,
           "step": 4
         },
-        "y": {
-          "min": 0,
-          "max": 2,
-          "step": 2
-        },
-        "z": {
+        "box_z": {
           "min": 2,
           "max": 2,
           "step": 2
@@ -32,26 +28,22 @@
     {
       "uav_id": 2,
       "instance": 21,
-      "initial": [
-        0,
-        5,
-        0,
-        0
-      ],
+      "initial": [-2, 3, 0, 0],
       "grid": {
+        "frame": "local",
         "waypointDistriFlag": 0,
         "grid_direction": 0,
-        "x": {
+        "box_x": {
           "min": 0,
-          "max": 9,
+          "max": 6,
+          "step": 3
+        },
+        "box_y": {
+          "min": 0,
+          "max": 4,
           "step": 4
         },
-        "y": {
-          "min": 5,
-          "max": 7,
-          "step": 2
-        },
-        "z": {
+        "box_z": {
           "min": 2,
           "max": 2,
           "step": 2

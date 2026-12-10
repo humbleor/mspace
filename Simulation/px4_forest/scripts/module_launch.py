@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 import yaml
 import math
 import numpy as np
+from waypoints import normalize_grid
 
 
 def task_map_layout(goals, grid, planner, advanced):
@@ -19,6 +20,7 @@ def task_map_layout(goals, grid, planner, advanced):
         raise ValueError("Finite nonempty Nx3 task goals required for map sizing")
     points = np.vstack([np.zeros(3), points])
     if grid:
+        grid = normalize_grid(grid, extra_keys=("frame",))
         bounds = np.array(
             [[grid[k][b] for k in "xyz"] for b in ("min", "max")], dtype=float
         )
@@ -258,6 +260,7 @@ def prepare_modules(
                 e.set("value", str(layout["size_m"][axis]))
     overrides = {"flight_type": "3" if grid else "2"}
     if grid:
+        grid = normalize_grid(grid, extra_keys=("frame",))
         for axis in ("x", "y", "z"):
             for boundary in ("min", "max"):
                 overrides["box_" + boundary + "_" + axis] = str(grid[axis][boundary])

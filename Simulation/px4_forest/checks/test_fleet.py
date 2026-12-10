@@ -103,6 +103,10 @@ class FleetTests(unittest.TestCase):
     def test_gui_defaults_and_explicit_headless(self):
         from run_swarm import parser
 
+        self.assertEqual(
+            parser().parse_args(["--output", "run"]).fleet,
+            ROOT / "Simulation/px4_forest/config/fleet_two.json",
+        )
         args = ["--fleet", "fleet.json", "--output", "run"]
         self.assertEqual(parser().parse_args(args).gui, "both")
         for mode in ("none", "gazebo", "rviz", "both"):
@@ -233,35 +237,93 @@ class FleetTests(unittest.TestCase):
             with self.subTest(goals=goals), self.assertRaises(ValueError):
                 load_fleet(data)
 
+    def test_box_keys_and_local_grid_frame_offset(self):
+        from waypoints import load_wps
+
+        for name in ("grid_route.json", "grid_alignment_smoke.json"):
+            cfg, wps = load_wps(ROOT / "Simulation/px4_forest/config" / name)
+            self.assertGreater(len(wps), 0)
+            self.assertEqual(set(("x", "y", "z")) - set(cfg), set())
+
+        data = config(2)
+        for row, init in zip(data["vehicles"], ([0, 0, 0, 0], [2, 3, 0, 0])):
+            row.pop("goals")
+            row["initial"] = init
+            row["grid"] = {
+                "frame": "local",
+                "box_x": {"min": 0, "max": 4, "step": 4},
+                "box_y": {"min": 0, "max": 2, "step": 2},
+                "box_z": {"min": 2, "max": 2, "step": 2},
+            }
+        fleet = load_fleet(data)
+        self.assertEqual(fleet[0].goals, ((0., 0., 2.), (4., 0., 2.), (4., 2., 2.), (0., 2., 2.)))
+        self.assertEqual(fleet[1].goals, ((2., 3., 2.), (6., 3., 2.), (6., 5., 2.), (2., 5., 2.)))
+        self.assertEqual(fleet[1].grid["x"]["min"], 2.0)
+        self.assertEqual(fleet[1].grid["y"]["max"], 5.0)
+
+        bad_yaw = config(1)
+        bad_yaw["vehicles"][0].pop("goals")
+        bad_yaw["vehicles"][0]["initial"] = [0, 0, 0, 0.3]
+        bad_yaw["vehicles"][0]["grid"] = {
+            "frame": "local",
+            "box_x": {"min": 0, "max": 2, "step": 2},
+            "box_y": {"min": 0, "max": 2, "step": 2},
+            "box_z": {"min": 2, "max": 2, "step": 2},
+        }
+        with self.assertRaises(ValueError):
+            load_fleet(bad_yaw)
+
+        mixed = config(1)
+        mixed["vehicles"][0].pop("goals")
+        mixed["vehicles"][0]["grid"] = {
+            "x": {"min": 0, "max": 2, "step": 2},
+            "box_x": {"min": 0, "max": 2, "step": 2},
+            "box_y": {"min": 0, "max": 2, "step": 2},
+            "box_z": {"min": 2, "max": 2, "step": 2},
+        }
+        with self.assertRaises(ValueError):
+            load_fleet(mixed)
+
     def test_grid_prepare_only_generates_separate_native_launches(self):
         import subprocess
 
         px4 = ROOT / "artifacts/px4_forest/PX4-Autopilot"
         if not (px4 / "build/px4_sitl_default/bin/px4").exists():
             self.skipTest("local pinned PX4 build missing")
+        fleet_path = ROOT / "Simulation/px4_forest/config/fleet_two.json"
+        expected_specs = load_fleet(fleet_path)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "run"
             result = subprocess.run(
                 [sys.executable, str(ROOT / "Simulation/px4_forest/scripts/run_swarm.py"),
-                 "--fleet", str(ROOT / "Simulation/px4_forest/config/fleet_two.json"),
+                 "--fleet", str(fleet_path),
                  "--output", str(out), "--prepare-only"],
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             manifest = json.loads((out / "manifest.json").read_text())
-            for row, y in zip(manifest["vehicles"], (0, 5)):
+            self.assertEqual(len(manifest["vehicles"]), len(expected_specs))
+            for row, spec in zip(manifest["vehicles"], expected_specs):
                 directory = out / ("uav%d" % row["uav_id"])
-                self.assertEqual(row["initial"], [0, y, 0, 0])
-                self.assertEqual(len(row["goals"]), 6)  # Current example: x=0,4,8 and two y rows.
-                self.assertEqual(row["goals"][0], [0, y, 2])
+                self.assertEqual(row["initial"], list(spec.initial))
+                self.assertEqual(row["goals"], [list(g) for g in spec.goals])
                 route = json.loads((directory / "route_goals.json").read_text())
                 self.assertEqual(route["generator"], "generateWps")
-                self.assertEqual(route["goals"][0], [0, y, 1.2])
+                self.assertEqual(
+                    route["goals"][0],
+                    [spec.initial[0], spec.initial[1], 1.2],
+                )
                 self.assertEqual(route["goals"][1:], row["goals"])
                 info = json.loads((directory / "module_alignment.json").read_text())
                 self.assertEqual(info["flight_type"], 3)
-                self.assertEqual(float(info["overrides"]["box_min_y"]), y)
-                self.assertEqual(float(info["overrides"]["step_X"]), 4)
+                self.assertEqual(
+                    float(info["overrides"]["box_min_y"]),
+                    float(spec.grid["y"]["min"]),
+                )
+                self.assertEqual(
+                    float(info["overrides"]["step_X"]),
+                    float(spec.grid["x"]["step"]),
+                )
                 planner = ET.parse(directory / "planner_modules.launch").getroot()
                 params = {e.get("name"): e.get("value") for e in planner.findall("param")}
                 prefix = "/uav_%d_ego_planner_node/fsm/" % row["uav_id"]

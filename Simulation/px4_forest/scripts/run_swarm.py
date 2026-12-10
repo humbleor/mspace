@@ -24,10 +24,20 @@ from runtime_model import prepare_model, compose_world
 from module_launch import prepare_modules
 from motion import lidar_motion
 from forest_geometry import geometry_model
+from forest_terrain import (
+    clear_takeoff_pads,
+    fit_terrain_dem,
+    ground_geometry,
+    prepare_visual_cloud,
+    terrain_roi,
+    terrain_visual_model,
+    write_terrain_stl,
+)
 from fleet_startup import StartupStages, cached_geometry, open_windows, contact_message
 from collision_evidence import ego_acceptance
 from contact_evidence import contact_records, contact_acceptance
 from mission_evidence import ordered_arrivals
+from waypoints import continuous_waypoint_reached, ordered_continuous_waypoints
 from world_frame_evidence import (
     fixed_transform,
     command_round_trip,
@@ -128,8 +138,8 @@ def parser():
     ap.add_argument(
         "--fleet",
         type=Path,
-        required=True,
-        help="JSON vehicles: uav_id, instance, initial [x,y,z,yaw], world goals or grid",
+        default=ROOT / "Simulation/px4_forest/config/fleet_two.json",
+        help="JSON vehicles: uav_id, instance, initial [x,y,z,yaw], world goals or grid (default: Simulation/px4_forest/config/fleet_two.json)",
     )
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--stage", choices=["hover", "forest"], default="forest")
@@ -178,6 +188,11 @@ def parser():
         "--no-tree-collision",
         action="store_true",
         help="Diagnostic only; cannot pass forest acceptance",
+    )
+    ap.add_argument(
+        "--no-clear-takeoff-pads",
+        action="store_true",
+        help="Keep raw ground/turf points directly under z=0 spawn pads",
     )
     ap.add_argument(
         "--gui", choices=["both", "gazebo", "rviz", "none"], default="both",
@@ -314,6 +329,7 @@ def main(argv=None):
                 pose=[v.initial[0], v.initial[1], 0.25, 0, 0, v.initial[3]],
                 sensor_prefix=v.sensor_prefix,
                 physics_speed=a.speed if v.uav_id == 1 else None,
+                ground_visual=(a.stage != "forest" or index > 0),
             )
         compose_world([c.output / "iris.sdf" for c in aircraft], out / "forest.world")
     env = os.environ.copy()
@@ -327,7 +343,11 @@ def main(argv=None):
         ROS_IP="127.0.0.1",
         ROS_HOME=str(out / "ros_home"),
         GAZEBO_MASTER_URI="http://127.0.0.1:%d" % ports["gazebo"],
-        GAZEBO_MODEL_PATH=str(gazebo / "models") + ":/usr/share/gazebo-11/models",
+        GAZEBO_MODEL_PATH=(
+            (str(aircraft[0].output / "models") + ":" if a.stage == "forest" else "")
+            + str(gazebo / "models")
+            + ":/usr/share/gazebo-11/models"
+        ),
         GAZEBO_PLUGIN_PATH=str(px4 / "build/px4_sitl_default/build_gazebo")
         + ":/opt/ros/noetic/lib",
         PX4_SIM_MODEL="iris",
@@ -365,6 +385,9 @@ def main(argv=None):
     origin = None
     renderer = None
     geometry = None
+    terrain_dem = None
+    terrain_stl = None
+    raw_local_map = None
     local_map = None
     graph = {}
     reports = {}
@@ -417,11 +440,44 @@ def main(argv=None):
                 scene = json.loads(a.scene.read_text())
                 map_origin = np.asarray(scene["origin_world"], float)
                 map_origin[2] -= a.map_height
-                local_map = to_local(
+                raw_local_map = to_local(
                     read_pcd(scene["map"]),
                     map_origin,
                     np.asarray(scene["rotation_world_from_local"]),
                 )
+                if a.no_clear_takeoff_pads:
+                    local_map = raw_local_map
+                else:
+                    local_map, pad_stats = clear_takeoff_pads(
+                        raw_local_map, [v.initial[:2] for v in specs]
+                    )
+                    manifest["takeoff_pad_clearing"] = pad_stats
+                    write_json(out / "manifest.json", manifest)
+                    if pad_stats["total_removed_points"]:
+                        print(
+                            "Takeoff pad grass clear (r<=%.2fm, z<=%.2fm): removed %d low points across %d spawns"
+                            % (
+                                pad_stats["radius_m"],
+                                pad_stats["max_z_m"],
+                                pad_stats["total_removed_points"],
+                                len(pad_stats["pads"]),
+                            ),
+                            flush=True,
+                        )
+                    for v, pad in zip(specs, pad_stats["pads"]):
+                        if pad["overhead_points_above_pad"] > 0:
+                            print(
+                                "WARNING: %s spawn (%.2f, %.2f) has %d obstacle points at z=%.2f..1.50m within r<=0.40m (nearest r=%.2fm)"
+                                % (
+                                    v.name,
+                                    pad["center"][0],
+                                    pad["center"][1],
+                                    pad["overhead_points_above_pad"],
+                                    pad_stats["max_z_m"],
+                                    pad["overhead_min_rxy_m"],
+                                ),
+                                flush=True,
+                            )
             with startup.stage('Build lidar renderer (normals and BVH)'):
                 renderer = BVHRenderer(local_map, threads=a.render_threads)
             with startup.stage('Read Mid-360 scan templates'):
@@ -437,18 +493,32 @@ def main(argv=None):
             )
             extrinsic_T = np.asarray(cfg["mapping"]["extrinsic_T"])
             extrinsic_R = np.asarray(cfg["mapping"]["extrinsic_R"]).reshape(3, 3)
+            all_goals = np.vstack([c.goals for c in aircraft]) if aircraft else None
             if not a.no_tree_collision:
                 with startup.stage("Load cached or extract forest geometry"):
                     geometry, cache_info = cached_geometry(
-                        local_map, ROOT / "artifacts/px4_forest/geometry_cache",
+                        raw_local_map, ROOT / "artifacts/px4_forest/geometry_cache",
                         previous_root=ROOT / "artifacts/px4_forest",
                         explicit=a.forest_geometry,
                     )
                     print("Forest geometry source: %s (%s)" % (
                         cache_info["source"], cache_info.get("previous_path")
                         or cache_info.get("cache_path") or cache_info.get("path")), flush=True)
+                    terrain_dem = fit_terrain_dem(
+                        raw_local_map,
+                        bounds=terrain_roi(raw_local_map, geometry["colliders"], all_goals),
+                    )
+                    if terrain_dem is not None:
+                        geometry = ground_geometry(geometry, dem=terrain_dem)
                     write_json(out / "forest_geometry.json", geometry)
                     write_json(out / "geometry_cache.json", cache_info)
+            else:
+                terrain_dem = fit_terrain_dem(
+                    raw_local_map, bounds=terrain_roi(raw_local_map, None, all_goals)
+                )
+            if terrain_dem is not None:
+                terrain_stl = out / "forest_terrain.stl"
+                write_terrain_stl(terrain_dem, terrain_stl)
         with startup.stage('Start private ROS master'):
             launch(["roscore", "-p", ports["ros"]], "roscore.log")
             proxy = xmlrpc.client.ServerProxy(env["ROS_MASTER_URI"])
@@ -467,7 +537,7 @@ def main(argv=None):
 
         rospy = ros
         from traj_utils.msg import Bspline, MultiBsplines
-        from nav_msgs.msg import Odometry
+        from nav_msgs.msg import Odometry, Path as RosPath
         from sensor_msgs.msg import Imu, PointCloud2
         from sensor_msgs import point_cloud2
         from geometry_msgs.msg import PoseStamped, Pose
@@ -670,25 +740,69 @@ def main(argv=None):
                         "/sim/view/" + c.spec.name + "/vehicle", MarkerArray,
                         queue_size=1, latch=True,
                     )
+                    path_view = rospy.Publisher(
+                        "/sim/view/" + c.spec.name + "/world_path", RosPath,
+                        queue_size=1, latch=True,
+                    )
+                    path_msg = RosPath(header=Header(frame_id="world"))
+                    path_state = {"last_xyz": None}
 
-                    def publish_label(event, c=c, publisher=label_view):
+                    def publish_label(
+                        event,
+                        c=c,
+                        publisher=label_view,
+                        path_pub=path_view,
+                        path=path_msg,
+                        state=path_state,
+                    ):
                         with c.lock:
                             if not c.world:
                                 return
                             row = c.world[-1]
+                        stamp = rospy.Time.from_sec(row[0])
                         publisher.publish(vehicle_label(
-                            c.spec.name, row[1:4], c.spec.uav_id,
-                            rospy.Time.from_sec(row[0]),
+                            c.spec.name, row[1:4], c.spec.uav_id, stamp,
                         ))
+                        xyz = row[1:4]
+                        prev = state["last_xyz"]
+                        if (
+                            prev is None
+                            or (xyz[0] - prev[0]) ** 2
+                            + (xyz[1] - prev[1]) ** 2
+                            + (xyz[2] - prev[2]) ** 2
+                            >= 0.05 ** 2
+                        ):
+                            pose = PoseStamped(header=Header(stamp=stamp, frame_id="world"))
+                            pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = xyz
+                            (
+                                pose.pose.orientation.x,
+                                pose.pose.orientation.y,
+                                pose.pose.orientation.z,
+                                pose.pose.orientation.w,
+                            ) = row[4:8]
+                            path.header.stamp = stamp
+                            path.poses.append(pose)
+                            state["last_xyz"] = xyz
+                            path_pub.publish(path)
 
-                    handles_ros.extend([label_view, rospy.Timer(rospy.Duration(0.2), publish_label)])
-            if a.gui in ("both", "rviz") and local_map is not None:
+                    handles_ros.extend(
+                        [label_view, path_view, rospy.Timer(rospy.Duration(0.2), publish_label)]
+                    )
+            if a.gui in ("both", "rviz") and raw_local_map is not None:
                 from visualize_sitl import make_cloud
 
                 forest_view = rospy.Publisher(
                     "/sim/view/forest", PointCloud2, queue_size=1, latch=True
                 )
-                forest_view.publish(make_cloud(local_map))
+                vis_bounds = terrain_roi(
+                    raw_local_map,
+                    geometry["colliders"] if geometry else None,
+                    np.vstack([c.goals for c in aircraft]) if aircraft else None,
+                    margin=8.0,
+                )
+                forest_view.publish(
+                    make_cloud(prepare_visual_cloud(raw_local_map, bounds=vis_bounds))
+                )
         with startup.stage('Start MAVROS and wait for all aircraft'):
             mavros_share = Path(rospkg.RosPack().get_path("mavros"))
             for c in aircraft:
@@ -750,6 +864,28 @@ def main(argv=None):
         manifest["gazebo_origin"] = origin
         write_json(out / "manifest.json", manifest)
         with startup.stage('Spawn physical forest collision geometry'):
+            if terrain_stl is not None:
+                t_model = terrain_visual_model(terrain_stl, origin)
+                t_sdf = ET.Element("sdf", version="1.6")
+                t_sdf.append(t_model)
+                t_xml = ET.tostring(t_sdf, encoding="unicode")
+                (out / "forest_terrain.sdf").write_text(t_xml)
+                rospy.wait_for_service("/gazebo/spawn_sdf_model", timeout=30)
+                t_pose = Pose()
+                t_pose.orientation.w = 1
+                t_resp = bounded_call(
+                    lambda: rospy.ServiceProxy("/gazebo/spawn_sdf_model", SpawnModel)(
+                        "forest_terrain_visual", t_xml, "", t_pose, "world"
+                    ),
+                    10.0,
+                )
+                if not t_resp.success:
+                    raise RuntimeError(
+                        "Forest terrain visual spawn failed: " + t_resp.status_message
+                    )
+                tree = ET.parse(out / "forest.world")
+                tree.getroot().find("world").append(t_model)
+                tree.write(out / "forest.world", encoding="unicode")
             if geometry is not None:
                 model = geometry_model(geometry, origin)
                 sdf = ET.Element("sdf", version="1.6")
@@ -937,13 +1073,22 @@ def main(argv=None):
                 for c in aircraft:
                     if c.trigger_at is not None and c.world:
                         index = len(c.arrivals)
-                        if (
-                            index < len(c.goals)
-                            and np.linalg.norm(
-                                np.asarray(c.world[-1][1:4]) - c.accepted[index]
-                            )
-                            < 0.5
-                        ):
+                        position = np.asarray(c.world[-1][1:4])
+                        reached = False
+                        if index < len(c.goals):
+                            if c.spec.grid is not None and index >= 1:
+                                reached = continuous_waypoint_reached(
+                                    c.goals[index - 1],
+                                    c.accepted[index],
+                                    position,
+                                    final=index == len(c.goals) - 1,
+                                    first=index == 1,
+                                )
+                            else:
+                                reached = bool(
+                                    np.linalg.norm(position - c.accepted[index]) < 0.5
+                                )
+                        if reached:
                             c.arrivals.append([index, now])
                         settled = (
                             len(c.arrivals) == len(c.goals)
@@ -1170,16 +1315,20 @@ def main(argv=None):
                     )
                     if not collision["passed"]:
                         vehicle_errors.append("Forest clearance acceptance failed")
-            requested = (
-                ordered_arrivals(c.world, c.goals[1:], c.trigger_at)
-                if c.trigger_at is not None
-                else {"complete": False}
-            )
-            physics = (
-                ordered_arrivals(local, c.goals[1:], c.trigger_at)
-                if c.trigger_at is not None
-                else {"complete": False}
-            )
+            if c.trigger_at is not None and c.spec.grid is not None:
+                world_arr = np.asarray(c.world, dtype=float).reshape(-1, 8)
+                requested = ordered_continuous_waypoints(
+                    world_arr, c.goals, c.trigger_at
+                )
+                physics = ordered_continuous_waypoints(
+                    local, c.goals, c.trigger_at
+                )
+            elif c.trigger_at is not None:
+                requested = ordered_arrivals(c.world, c.goals[1:], c.trigger_at)
+                physics = ordered_arrivals(local, c.goals[1:], c.trigger_at)
+            else:
+                requested = {"complete": False}
+                physics = {"complete": False}
             evidence = {"world_requested": requested, "physics_requested": physics}
             write_json(c.output / "requested_waypoint_evidence.json", evidence)
             if a.stage == "forest" and (

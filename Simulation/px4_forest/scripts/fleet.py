@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 import socket
 
-from waypoints import generate_wps
+from waypoints import generate_wps, normalize_grid
 
 
 @dataclass(frozen=True)
@@ -59,35 +59,6 @@ def load_fleet(source):
                 "uav_id and instance must be integers; instance must be 0..253"
             )
         initial = row.get("initial")
-        if ("grid" in row) == ("goals" in row):
-            raise ValueError("each aircraft needs exactly one of grid or goals")
-        grid = None
-        goals = row.get("goals")
-        if "grid" in row:
-            try:
-                grid = copy.deepcopy(row["grid"])
-                if not isinstance(grid, dict) or set(grid) - {
-                    "x", "y", "z", "grid_direction", "waypointDistriFlag"
-                }:
-                    raise ValueError("grid must be an object with x/y/z ranges")
-                for axis in "xyz":
-                    bounds = grid[axis]
-                    if (not isinstance(bounds, dict)
-                        or set(bounds) != {"min", "max", "step"}
-                        or not all(type(v) in (int, float) and math.isfinite(v)
-                                   for v in bounds.values())):
-                        raise ValueError(axis + " requires finite numeric min/max/step")
-                grid.setdefault("grid_direction", 0)
-                grid.setdefault("waypointDistriFlag", 0)
-                if (type(grid["grid_direction"]) is not int
-                    or type(grid["waypointDistriFlag"]) is not int):
-                    raise ValueError("grid direction and distribution must be integers")
-                goals = generate_wps(grid).tolist()
-                # Native EGO stores waypoints in a fixed double[300][3] array.
-                if len(goals) > 300:
-                    raise ValueError("native EGO grid exceeds 300 waypoints")
-            except (KeyError, TypeError, ValueError, OverflowError) as exc:
-                raise ValueError("uav%d grid: %s" % (uid, exc)) from exc
         if (
             not isinstance(initial, list)
             or len(initial) != 4
@@ -96,6 +67,40 @@ def load_fleet(source):
             raise ValueError("initial must be finite [x,y,z,yaw]")
         if initial[2] != 0:
             raise ValueError("current world adapter requires initial z=0")
+        if ("grid" in row) == ("goals" in row):
+            raise ValueError("each aircraft needs exactly one of grid or goals")
+        grid = None
+        goals = row.get("goals")
+        if "grid" in row:
+            try:
+                grid = normalize_grid(row["grid"], extra_keys=("frame",))
+                frame = grid.pop("frame", "world")
+                if frame not in ("world", "local"):
+                    raise ValueError("grid frame must be 'world' or 'local'")
+                for axis in "xyz":
+                    bounds = grid[axis]
+                    if (not isinstance(bounds, dict)
+                        or set(bounds) != {"min", "max", "step"}
+                        or not all(type(v) in (int, float) and math.isfinite(v)
+                                   for v in bounds.values())):
+                        raise ValueError(axis + " requires finite numeric min/max/step")
+                if (type(grid["grid_direction"]) is not int
+                    or type(grid["waypointDistriFlag"]) is not int):
+                    raise ValueError("grid direction and distribution must be integers")
+                if frame == "local":
+                    if abs(float(initial[3])) > 1e-6:
+                        raise ValueError(
+                            "local grid requires initial yaw=0 because EGO grid boxes are world-axis-aligned"
+                        )
+                    for axis, offset in zip("xyz", initial[:3]):
+                        grid[axis]["min"] = float(grid[axis]["min"]) + float(offset)
+                        grid[axis]["max"] = float(grid[axis]["max"]) + float(offset)
+                goals = generate_wps(grid).tolist()
+                # Native EGO stores waypoints in a fixed double[300][3] array.
+                if len(goals) > 300:
+                    raise ValueError("native EGO grid exceeds 300 waypoints")
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("uav%d grid: %s" % (uid, exc)) from exc
         if not isinstance(goals, list) or not goals:
             raise ValueError("each aircraft needs nonempty world goals")
         if any(

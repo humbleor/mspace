@@ -3,7 +3,7 @@
 import copy
 import yaml
 
-COLORS = ["255; 230; 100", "70; 190; 255", "255; 150; 180"]
+COLORS = ["230; 95; 10", "20; 95; 220", "200; 35; 120"]
 
 
 def prepare_rviz(root, output, specs):
@@ -13,6 +13,21 @@ def prepare_rviz(root, output, specs):
     manager = config["Visualization Manager"]
     template = manager["Displays"]
     displays = copy.deepcopy(template[:2])  # Shared grid and display-only forest.
+    path_template = next(
+        (copy.deepcopy(d) for d in template if d.get("Class") == "rviz/Path"),
+        {
+            "Alpha": 1,
+            "Buffer Length": 1,
+            "Class": "rviz/Path",
+            "Enabled": True,
+            "Line Style": "Billboards",
+            "Line Width": 0.1,
+            "Pose Style": "None",
+            "Queue Size": 10,
+            "Unreliable": False,
+            "Value": True,
+        },
+    )
     for index, vehicle in enumerate(specs):
         color = COLORS[index % len(COLORS)]
         children = []
@@ -28,6 +43,17 @@ def prepare_rviz(root, output, specs):
             Enabled=False,
         )
         children.append(cloud)
+        path_display = copy.deepcopy(path_template)
+        path_display.update(
+            Name=vehicle.name + " world trajectory",
+            Topic="/sim/view/" + vehicle.name + "/world_path",
+            Color=color,
+            Enabled=True,
+            Value=True,
+        )
+        path_display["Line Style"] = "Billboards"
+        path_display["Line Width"] = 0.1
+        children.append(path_display)
         children.append(
             {
                 "Class": "rviz/Odometry",

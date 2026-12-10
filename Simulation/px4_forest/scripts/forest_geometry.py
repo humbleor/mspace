@@ -152,8 +152,14 @@ def geometry_model(geometry, offset=(0, 0, 0)):
                 ET.fromstring(ET.tostring(cylinder))
             )
             material = ET.SubElement(visual, "material")
-            ET.SubElement(material, "ambient").text = "0.28 0.16 0.08 1"
-            ET.SubElement(material, "diffuse").text = "0.38 0.23 0.12 1"
+            if c.get("kind") == "trunk_ground" or c.get("inferred_ground"):
+                # Lighter warm-tan translucent bark distinguishes inferred ground
+                # extensions from directly observed dark-brown trunk segments.
+                ET.SubElement(material, "ambient").text = "0.48 0.35 0.20 0.78"
+                ET.SubElement(material, "diffuse").text = "0.62 0.46 0.28 0.78"
+            else:
+                ET.SubElement(material, "ambient").text = "0.28 0.16 0.08 1"
+                ET.SubElement(material, "diffuse").text = "0.38 0.23 0.12 1"
     return model
 
 
@@ -171,8 +177,12 @@ def plot_geometry(points, geometry, path):
     for c in geometry["colliders"]:
         a = np.asarray(c["a"])
         b = np.asarray(c["b"])
-        color = "brown" if c["kind"] in ("trunk", "stem") else "green"
-        if c["kind"] in ("trunk", "stem"):
+        color = (
+            "tan"
+            if c["kind"] == "trunk_ground"
+            else "brown" if c["kind"] in ("trunk", "stem") else "green"
+        )
+        if c["kind"] in ("trunk", "stem", "trunk_ground"):
             axes[0].add_patch(Circle(a[:2], c["radius"], fill=False, color=color, lw=1))
         else:
             axes[0].plot([a[0], b[0]], [a[1], b[1]], color=color, lw=2)
