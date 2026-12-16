@@ -42,6 +42,7 @@ private:
     double window_sec_;
     double range_;
     double leaf_size_;
+    double radial_tolerance_;
     std::string dump_path_;
     std::mutex mutex_;
     std::condition_variable ready_;

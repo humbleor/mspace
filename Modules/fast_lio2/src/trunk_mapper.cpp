@@ -21,7 +21,8 @@ constexpr int kNeighbors = 24;
 constexpr float kMinHeight = 1.5f;
 constexpr float kMinRadius = 0.035f;
 constexpr float kMaxRadius = 0.5f;
-constexpr float kRadialTolerance = 0.025f;
+// Keep the RMS limit proportional to the inlier threshold (15 mm at 25 mm).
+constexpr float kRmsFraction = 0.60f;
 // A moving vehicle may only see a narrow arc per batch. Accept that as an
 // observation and let the track accumulate coverage across batches.
 constexpr float kMinObservationCoverage = 0.35f;
@@ -77,16 +78,16 @@ float radialError(const Eigen::Vector3f& point, const Cylinder& model)
     return std::abs((point - model.center).cross(model.axis).norm() - model.radius);
 }
 
-float support(const Cloud& cloud, const Cylinder& model)
+float support(const Cloud& cloud, const Cylinder& model, float tolerance)
 {
     const auto count = std::count_if(cloud.begin(), cloud.end(), [&](const pcl::PointXYZ& p) {
-        return radialError(p.getVector3fMap(), model) <= kRadialTolerance;
+        return radialError(p.getVector3fMap(), model) <= tolerance;
     });
     return cloud.empty() ? 0.f : static_cast<float>(count) / cloud.size();
 }
 
 bool fit(const Cloud::ConstPtr& cloud, const Eigen::Vector3f& up, Cylinder& model, Cloud& inliers,
-         float min_support = 0.60f)
+         float tolerance, float min_support = 0.60f)
 {
     if (cloud->size() < kMinPoints)
         return false;
@@ -138,7 +139,7 @@ bool fit(const Cloud::ConstPtr& cloud, const Eigen::Vector3f& up, Cylinder& mode
     segmentation.setMethodType(pcl::SAC_RANSAC);
     segmentation.setNormalDistanceWeight(0.025);
     segmentation.setMaxIterations(300);
-    segmentation.setDistanceThreshold(kRadialTolerance);
+    segmentation.setDistanceThreshold(tolerance);
     segmentation.setRadiusLimits(kMinRadius, kMaxRadius);
     segmentation.setAxis(up);
     segmentation.setEpsAngle(30.0 * kPi / 180.0);
@@ -168,7 +169,7 @@ bool fit(const Cloud::ConstPtr& cloud, const Eigen::Vector3f& up, Cylinder& mode
     for (int i : consensus.indices) {
         const auto& point = (*valid)[i];
         const float error = radialError(point.getVector3fMap(), model);
-        if (error > kRadialTolerance)
+        if (error > tolerance)
             continue;
         const Eigen::Vector3f d = point.getVector3fMap() - model.center;
         const float h = d.dot(model.axis);
@@ -178,8 +179,9 @@ bool fit(const Cloud::ConstPtr& cloud, const Eigen::Vector3f& up, Cylinder& mode
         squared_error += error * error;
         inliers.push_back(point);
     }
+    const float max_rms = kRmsFraction * tolerance;
     if (inliers.size() < kMinPoints || inliers.size() < min_support * cloud->size() ||
-        squared_error / inliers.size() > 0.015f * 0.015f || high - low < kMinHeight)
+        squared_error / inliers.size() > max_rms * max_rms || high - low < kMinHeight)
         return false;
 
     std::sort(angles.begin(), angles.end());
@@ -212,10 +214,11 @@ struct Observation {
     Cloud inliers;
 };
 
-std::vector<Observation> fitCluster(const Cloud::ConstPtr& cluster, const Eigen::Vector3f& up)
+std::vector<Observation> fitCluster(const Cloud::ConstPtr& cluster, const Eigen::Vector3f& up,
+                                    float tolerance)
 {
     Observation first;
-    if (!fit(cluster, up, first.model, first.inliers, 0.30f))
+    if (!fit(cluster, up, first.model, first.inliers, tolerance, 0.30f))
         return {};
     const float first_ratio = static_cast<float>(first.inliers.size()) / cluster->size();
     if (first_ratio >= 0.85f)
@@ -224,11 +227,11 @@ std::vector<Observation> fitCluster(const Cloud::ConstPtr& cluster, const Eigen:
     // Euclidean clustering can join two nearby stems. Test the leftover points separately.
     Cloud::Ptr remaining(new Cloud);
     for (const auto& point : *cluster) {
-        if (radialError(point.getVector3fMap(), first.model) > kRadialTolerance)
+        if (radialError(point.getVector3fMap(), first.model) > tolerance)
             remaining->push_back(point);
     }
     Observation second;
-    if (fit(remaining, up, second.model, second.inliers) &&
+    if (fit(remaining, up, second.model, second.inliers, tolerance) &&
         axisDistance(first.model, second.model, up) >= first.model.radius + second.model.radius &&
         first.inliers.size() + second.inliers.size() >= 0.75f * cluster->size())
         return {std::move(first), std::move(second)};
@@ -261,7 +264,8 @@ Cloud voxelize(const Cloud& cloud, float leaf_size)
     return filtered;
 }
 
-TrunkMapper::TrunkMapper(float voxel) : voxel_(voxel) {}
+TrunkMapper::TrunkMapper(float voxel, float radial_tolerance)
+    : voxel_(voxel), radial_tolerance_(radial_tolerance) {}
 
 std::vector<Cylinder> TrunkMapper::models() const
 {
@@ -292,7 +296,7 @@ void TrunkMapper::update(const Cloud& cloud, const Eigen::Vector3f& up)
     std::vector<Observation> observations;
     for (const auto& indices : clusters) {
         Cloud::Ptr cluster(new Cloud(*candidates, indices.indices));
-        for (auto& observation : fitCluster(cluster, up))
+        for (auto& observation : fitCluster(cluster, up, radial_tolerance_))
             observations.push_back(std::move(observation));
     }
     for (auto& observation : observations) {
@@ -327,9 +331,9 @@ void TrunkMapper::update(const Cloud& cloud, const Eigen::Vector3f& up)
             Cloud::Ptr merged(new Cloud(voxelize(best->inliers + limitTrack(observed_inliers), voxel_)));
             Cylinder refined;
             Cloud refined_inliers;
-            if (fit(merged, up, refined, refined_inliers) &&
-                support(best->inliers, refined) >= 0.65f &&
-                support(observed_inliers, refined) >= 0.65f &&
+            if (fit(merged, up, refined, refined_inliers, radial_tolerance_) &&
+                support(best->inliers, refined, radial_tolerance_) >= 0.65f &&
+                support(observed_inliers, refined, radial_tolerance_) >= 0.65f &&
                 axisDistance(best->model, refined, up) <= 0.05f &&
                 std::abs(best->model.radius - refined.radius) <= 0.035f &&
                 refined.coverage + 0.25f >= best->model.coverage) {

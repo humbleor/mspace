@@ -27,7 +27,7 @@ Cloud voxelize(const Cloud& cloud, float leaf_size);
 
 class TrunkMapper {
 public:
-    explicit TrunkMapper(float voxel = 0.035f);
+    explicit TrunkMapper(float voxel = 0.035f, float radial_tolerance = 0.025f);
     void update(const Cloud& cloud, const Eigen::Vector3f& up);
     std::vector<Cylinder> models() const;
 
@@ -38,6 +38,7 @@ private:
         std::uint64_t last_seen;
     };
     float voxel_;
+    float radial_tolerance_;
     int next_id_ = 1;
     std::uint64_t batch_ = 0;
     std::vector<Track> tracks_;

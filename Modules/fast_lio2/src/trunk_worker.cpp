@@ -35,6 +35,7 @@ TrunkWorker::TrunkWorker(ros::NodeHandle& nh, const std::string& frame)
       window_sec_(param(nh, "tree_trunks/window_sec", 2.0, 0.5, 20.0)),
       range_(param(nh, "tree_trunks/range_m", 7.0, 1.0, 25.0)),
       leaf_size_(param(nh, "tree_trunks/voxel_m", 0.035, 0.02, 0.08)),
+      radial_tolerance_(param(nh, "tree_trunks/radial_tolerance_m", 0.025, 0.01, 0.05)),
       dump_path_(nh.param<std::string>("tree_trunks/dump_path", "")),
       thread_(&TrunkWorker::run, this)
 {
@@ -73,7 +74,7 @@ void TrunkWorker::submit(Scan::ConstPtr scan, const Eigen::Isometry3f& pose,
 
 void TrunkWorker::run()
 {
-    TrunkMapper mapper(leaf_size_);
+    TrunkMapper mapper(leaf_size_, radial_tolerance_);
     Cloud batch;
     batch.reserve(kBatchPoints);
     double start = -1.0, previous = -1.0;
@@ -88,7 +89,7 @@ void TrunkWorker::run()
             queue_.pop_front();
         }
         if (frame.stamp < previous) {
-            mapper = TrunkMapper(leaf_size_);
+            mapper = TrunkMapper(leaf_size_, radial_tolerance_);
             batch.clear();
             start = -1.0;
             publish({}, frame.stamp);

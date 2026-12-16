@@ -133,6 +133,33 @@ TEST(TrunkMapper, ConflictingObservationCannotOverwriteHistory)
     EXPECT_NEAR(mapper.models()[0].coverage, first.coverage, 0.01f);
 }
 
+TEST(TrunkMapper, ConfirmsRoughTrunkInSimulatedScans)
+{
+    // Local surface patches fluctuate by several cm along a vertical stem.
+    TrunkMapper mapper(0.035f, 0.045f);
+    TrunkMapper defaults;
+    // A weak first batch may be rejected. Two accepted batches must agree.
+    for (int batch = 0; batch < 3; ++batch) {
+        Cloud cloud;
+        for (int i = 0; i < 55; ++i) {
+            const float z = 0.045f * i;
+            for (int j = 0; j < 18; ++j) {
+                const float a = -1.4f + 0.16f * j;
+                const float r = 0.25f + 0.034f * std::sin(10.f * z + 3.f * a + 0.3f * batch);
+                cloud.push_back(pcl::PointXYZ(3.f + r * std::cos(a), r * std::sin(a), z));
+            }
+        }
+        mapper.update(cloud, Eigen::Vector3f::UnitZ());
+        defaults.update(cloud, Eigen::Vector3f::UnitZ());
+    }
+    EXPECT_TRUE(defaults.models().empty());
+    const auto models = mapper.models();
+    ASSERT_EQ(models.size(), 1u);
+    EXPECT_GE(models[0].observations, 2);
+    EXPECT_NEAR(models[0].radius, 0.25f, 0.04f);
+    EXPECT_LT((models[0].center.head<2>() - Eigen::Vector2f(3.f, 0.f)).norm(), 0.05f);
+}
+
 TEST(TrunkMapper, FlatWallIsNotATrunk)
 {
     Cloud wall;
@@ -142,6 +169,9 @@ TEST(TrunkMapper, FlatWallIsNotATrunk)
     TrunkMapper mapper;
     mapper.update(wall, Eigen::Vector3f::UnitZ());
     EXPECT_TRUE(mapper.models().empty());
+    TrunkMapper simulated(0.035f, 0.045f);
+    simulated.update(wall, Eigen::Vector3f::UnitZ());
+    EXPECT_TRUE(simulated.models().empty());
 }
 
 TEST(TrunkMapper, SeparatesNearbyStemsInTheSameBatch)
