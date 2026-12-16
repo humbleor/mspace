@@ -300,7 +300,7 @@ private:
   void loadParameters() {
     nh_.param("anchor_drone_id", anchor_drone_id_, 1);
     nh_.param("optimize_freq", optimize_freq_, 5.0);
-    nh_.param("min_common_trees", min_common_trees_, 3);
+    nh_.param("min_common_trees", min_common_trees_, 4);
     nh_.param("window_size", window_size_, 10);
     nh_.param("uav_num", uav_num_, 3);
   }

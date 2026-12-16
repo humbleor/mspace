@@ -19,6 +19,8 @@
   <!-- 计算参数 -->
   <arg name="compute_frequency" default="5.0"/>
   <arg name="max_source_age" default="0.0"/>
+  <arg name="merge_duplicate_trees" default="true"/>
+  <arg name="temporal_consistency" default="true"/>
 
   <!-- 因子图优化 -->
   <arg name="enable_graph_opt" default="false"/>
@@ -71,6 +73,8 @@
     <param name="drone_id" value="$(arg drone_id)"/>
     <param name="compute_frequency" value="$(arg compute_frequency)"/>
     <param name="max_source_age" value="$(arg max_source_age)"/>
+    <param name="merge_duplicate_trees" type="bool" value="$(arg merge_duplicate_trees)"/>
+    <param name="temporal_consistency" type="bool" value="$(arg temporal_consistency)"/>
 
     <remap from="~self_tree_detection" to="$(arg self_tree_topic)"/>
     <remap from="~neighbor_tree_detection" to="$(arg neighbor_tree_topic)"/>

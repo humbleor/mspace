@@ -104,6 +104,9 @@ class TreeDriftInjector:
         drifted.planarity = tree.planarity
         drifted.roundness = tree.roundness
         drifted.confidence = tree.confidence
+        drifted.axis_x = c * tree.axis_x - s * tree.axis_y
+        drifted.axis_y = s * tree.axis_x + c * tree.axis_y
+        drifted.axis_z = tree.axis_z
         return drifted
 
     def _callback(self, msg):

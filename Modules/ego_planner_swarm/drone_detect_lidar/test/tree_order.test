@@ -1,0 +1,26 @@
+<launch>
+  <node pkg="drone_detect_lidar" type="tree_loc_node" name="order_match" required="true">
+    <rosparam command="load" file="$(find drone_detect_lidar)/config/params.yaml"/>
+    <param name="drone_id" value="1"/>
+    <param name="max_source_age" value="1.0"/>
+    <param name="compute_frequency" value="20.0"/>
+    <param name="temporal_consistency" value="false"/>
+  </node>
+  <node pkg="drone_detect_lidar" type="tree_loc_node" name="temporal_match" required="true">
+    <rosparam command="load" file="$(find drone_detect_lidar)/config/params.yaml"/>
+    <param name="drone_id" value="1"/>
+    <param name="max_source_age" value="1.0"/>
+    <param name="max_clock_skew" value="0.5"/>
+    <param name="compute_frequency" value="20.0"/>
+    <param name="temporal_consistency" value="true"/>
+  </node>
+  <node pkg="drone_detect_lidar" type="tree_loc_node" name="async_clock_match" required="true">
+    <rosparam command="load" file="$(find drone_detect_lidar)/config/params.yaml"/>
+    <param name="drone_id" value="1"/>
+    <param name="max_source_age" value="0.0"/>
+    <param name="temporal_window_s" value="0.8"/>
+    <param name="compute_frequency" value="20.0"/>
+    <param name="temporal_consistency" value="true"/>
+  </node>
+  <test test-name="tree_order" pkg="drone_detect_lidar" type="tree_order.py" time-limit="45"/>
+</launch>

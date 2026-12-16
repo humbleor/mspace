@@ -13,7 +13,9 @@
 #include <pcl/point_types.h>
 #include <pcl/kdtree/kdtree_flann.h>
 #include <Eigen/Eigen>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <unordered_map>
 #include <mutex>
 
@@ -27,10 +29,10 @@
  *     2a: 构造非退化三角形 (三边长排序 + 等腰/等边剔除)
  *     2b: 自身三角形建哈希表，邻居三角形粗糙匹配 (11^3 voxel 搜索)
  *     2c: 投票验证 — 每个候选对求变换，选一致性最好的
- *     2d: 用最佳变换收集所有对应关系
+ *     2d: 保留最佳候选的一对一树对
  *   第3步: 数量检查 — 最少共有树数量
  *   第4步: 2D SVD 闭式解 — 求 (dx, dy, yaw)
- *   第5步: 质量检查
+ *   第5步: 质量检查和多帧一致性验证
  *   第6步: 发布 tree_pose_error
  */
 
@@ -39,6 +41,194 @@ using drone_detect_lidar::TriMatch;
 using drone_detect_lidar::TriKey;
 using drone_detect_lidar::TriKeyHash;
 using drone_detect_lidar::TriangleMatchConfig;
+
+namespace {
+using drone_detect_lidar::Tree;
+using drone_detect_lidar::TreeDetection;
+
+// TrunkMapper caps cylinder tilt at 30 deg; ignore degenerate or near-horizontal axes.
+constexpr double kMinAxisZ = 0.819;  // cos(35 deg)
+
+bool hasValidAxis(const Tree& tree) {
+  const Eigen::Vector3d raw(tree.axis_x, tree.axis_y, tree.axis_z);
+  if (!raw.allFinite()) return false;
+  const double n = raw.norm();
+  return n > 1e-6 && std::abs(raw.z()) / n >= kMinAxisZ;
+}
+
+Eigen::Vector3d unitAxis(const Tree& tree) {
+  if (!hasValidAxis(tree)) return Eigen::Vector3d::UnitZ();
+  Eigen::Vector3d axis(tree.axis_x, tree.axis_y, tree.axis_z);
+  axis.normalize();
+  return axis.z() < 0.0 ? -axis : axis;
+}
+
+double zTop(const Tree& tree, const Eigen::Vector3d& axis) {
+  return tree.z_base + std::max(0.0, tree.height) * axis.z();
+}
+
+// Evaluate trunk center XY at height z, clamped to the observed segment [z_base, z_top].
+Eigen::Vector2d xyAtZ(const Tree& tree, double z, double* z_clamped_out = nullptr) {
+  if (!(tree.height > 0.0) || !std::isfinite(tree.z_base) || !std::isfinite(z)) {
+    if (z_clamped_out) *z_clamped_out = std::numeric_limits<double>::quiet_NaN();
+    return Eigen::Vector2d(tree.x, tree.y);
+  }
+  const Eigen::Vector3d axis = unitAxis(tree);
+  const double z_hi = zTop(tree, axis);
+  const double z_clamped = std::min(z_hi, std::max(tree.z_base, z));
+  if (z_clamped_out) *z_clamped_out = z_clamped;
+  const double scale = (z_clamped - tree.z_base) / axis.z();
+  return Eigen::Vector2d(tree.x + scale * axis.x(), tree.y + scale * axis.y());
+}
+
+// Midpoint of vertical overlap (or closest endpoints if disjoint); NaN if heights are missing.
+double pairEvalZ(const Tree& a, const Tree& b) {
+  if (!(a.height > 0.0 && b.height > 0.0) ||
+      !std::isfinite(a.z_base) || !std::isfinite(b.z_base))
+    return std::numeric_limits<double>::quiet_NaN();
+  const double a_hi = zTop(a, unitAxis(a));
+  const double b_hi = zTop(b, unitAxis(b));
+  return 0.5 * (std::max(a.z_base, b.z_base) + std::min(a_hi, b_hi));
+}
+
+double medianValue(std::vector<double>& values) {
+  const size_t mid = values.size() / 2;
+  std::nth_element(values.begin(), values.begin() + mid, values.end());
+  return values[mid];
+}
+
+double commonSliceZ(const std::vector<Tree>& self_trees, const std::vector<Tree>& neighbor_trees) {
+  auto collect = [](const std::vector<Tree>& trees, std::vector<double>& lo, std::vector<double>& hi) {
+    lo.reserve(trees.size());
+    hi.reserve(trees.size());
+    for (const auto& t : trees) {
+      if (!(t.height > 0.0) || !std::isfinite(t.z_base)) continue;
+      lo.push_back(t.z_base);
+      hi.push_back(zTop(t, unitAxis(t)));
+    }
+  };
+  std::vector<double> s_lo, s_hi, n_lo, n_hi;
+  collect(self_trees, s_lo, s_hi);
+  collect(neighbor_trees, n_lo, n_hi);
+  if (s_lo.empty() || n_lo.empty())
+    return std::numeric_limits<double>::quiet_NaN();
+  return 0.5 * (std::max(medianValue(s_lo), medianValue(n_lo)) +
+                std::min(medianValue(s_hi), medianValue(n_hi)));
+}
+
+bool duplicateStem(const Tree& a, const Tree& b) {
+  if (!(a.diameter > 0 && b.diameter > 0 && a.height > 0 && b.height > 0) ||
+      !std::isfinite(a.z_base) || !std::isfinite(b.z_base))
+    return false;
+  const double radius = 0.5 * std::min(a.diameter, b.diameter);
+  const double a_hi = zTop(a, unitAxis(a));
+  const double b_hi = zTop(b, unitAxis(b));
+  const double a_span = a_hi - a.z_base;
+  const double b_span = b_hi - b.z_base;
+  const double overlap = std::min(a_hi, b_hi) - std::max(a.z_base, b.z_base);
+  if (overlap < 0.5 * std::min(a_span, b_span))
+    return false;
+  const double z_ov = 0.5 * (std::max(a.z_base, b.z_base) + std::min(a_hi, b_hi));
+  return (xyAtZ(a, z_ov) - xyAtZ(b, z_ov)).norm() < radius;
+}
+
+// Work on a single UAV snapshot. Never change the published map or mix frames.
+TreeDetection::ConstPtr fuseDuplicateTrees(const TreeDetection::ConstPtr& msg) {
+  std::vector<const Tree*> ordered;
+  ordered.reserve(msg->trees.size());
+  for (const auto& tree : msg->trees)
+    ordered.push_back(&tree);
+  // Stable track order resolves ambiguous A-B-C chains independently of delivery order.
+  std::stable_sort(ordered.begin(), ordered.end(),
+                   [](const Tree* a, const Tree* b) { return a->id < b->id; });
+
+  using Group = std::vector<const Tree*>;
+  std::vector<Group> groups;
+  for (const Tree* tree : ordered) {
+    auto group = std::find_if(groups.begin(), groups.end(), [&](const Group& g) {
+      return std::all_of(g.begin(), g.end(), [&](const Tree* other) {
+        return duplicateStem(*tree, *other);
+      });
+    });
+    if (group == groups.end())
+      groups.push_back({tree});
+    else
+      group->push_back(tree);
+  }
+  if (groups.size() == msg->trees.size())
+    return msg;
+
+  TreeDetection::Ptr fused(new TreeDetection);
+  fused->header = msg->header;
+  fused->drone_id = msg->drone_id;
+  fused->odometry = msg->odometry;
+  fused->trees.reserve(groups.size());
+  for (const Group& group : groups) {
+    // Keep the most reliable track's metadata. Duplicates must not add confidence.
+    const Tree* best = group.front();
+    for (const Tree* tree : group) {
+      if (std::tie(tree->confidence, tree->height) > std::tie(best->confidence, best->height))
+        best = tree;
+    }
+    fused->trees.push_back(*best);
+    if (group.size() == 1) continue;
+
+    bool any_axis = false;
+    double axis_weight_sum = 0.0;
+    Eigen::Vector3d axis_accum = Eigen::Vector3d::Zero();
+    for (const Tree* tree : group) {
+      if (!hasValidAxis(*tree)) continue;
+      any_axis = true;
+      const double w = std::max(0.0, tree->confidence);
+      axis_weight_sum += w;
+      axis_accum += w * unitAxis(*tree);
+    }
+    Eigen::Vector3d fused_axis = unitAxis(*best);
+    if (any_axis && axis_weight_sum > 0.0 && axis_accum.norm() > 1e-6) {
+      Eigen::Vector3d cand = axis_accum.normalized();
+      if (cand.z() < 0.0) cand = -cand;
+      if (cand.z() >= kMinAxisZ) fused_axis = cand;
+    }
+
+    double sum = 0.0;
+    Eigen::Vector2d center_base = Eigen::Vector2d::Zero();
+    for (const Tree* tree : group) {
+      const double weight = std::max(0.0, tree->confidence);
+      sum += weight;
+      const double z_ov = pairEvalZ(*tree, *best);
+      double z_used = best->z_base;
+      const Eigen::Vector2d p_ov = xyAtZ(*tree, z_ov, &z_used);
+      Eigen::Vector2d p_at_best_base = p_ov;
+      if (std::isfinite(z_used) && std::isfinite(best->z_base)) {
+        const double scale = (z_used - best->z_base) / fused_axis.z();
+        p_at_best_base -= scale * fused_axis.head<2>();
+      }
+      center_base += weight * p_at_best_base;
+    }
+    if (sum > 0.0) {
+      fused->trees.back().x = center_base.x() / sum;
+      fused->trees.back().y = center_base.y() / sum;
+      if (any_axis) {
+        fused->trees.back().axis_x = fused_axis.x();
+        fused->trees.back().axis_y = fused_axis.y();
+        fused->trees.back().axis_z = fused_axis.z();
+      }
+    }
+  }
+  return fused;
+}
+
+struct PlanarEstimate {
+  ros::Time self_stamp, neighbor_stamp;
+  double x = 0., y = 0., yaw = 0.;
+  bool valid() const { return !self_stamp.isZero() && !neighbor_stamp.isZero(); }
+};
+
+struct MatchHistory {
+  ros::Time self_stamp, neighbor_stamp;
+  PlanarEstimate accepted, pending;
+};
+}  // namespace
 
 class TreeLocNode {
 public:
@@ -94,6 +284,12 @@ private:
   double max_match_residual_;
   double max_centroid_dist_;
   double max_source_age_;
+  double max_clock_skew_;
+  bool merge_duplicate_trees_;
+  bool temporal_consistency_;
+  double temporal_translation_m_, temporal_yaw_deg_, temporal_window_s_;
+  std::unordered_map<uint32_t, MatchHistory> histories_;
+  ros::Time last_check_;
 
   // Triangle matching parameters (HashReg style)
   TriangleMatchConfig tri_config_;
@@ -112,13 +308,22 @@ private:
     nh_.param("compute_frequency", compute_frequency_, 5.0);
     nh_.param("tri_rebuild_interval", tri_rebuild_interval_, 5);
     nh_.param("drone_dist_threshold", drone_dist_threshold_, 10.0);
-    nh_.param("min_common_trees", min_common_trees_, 3);
+    nh_.param("min_common_trees", min_common_trees_, 4);
     nh_.param("max_translation", max_translation_, 3.0);
     nh_.param("max_yaw_deg", max_yaw_deg_, 20.0);
     nh_.param("max_match_residual", max_match_residual_, 0.5);
     nh_.param("max_centroid_dist", max_centroid_dist_, 3.0);
     nh_.param("max_source_age", max_source_age_, 0.0);
+    nh_.param("max_clock_skew", max_clock_skew_, 0.5);
+    nh_.param("merge_duplicate_trees", merge_duplicate_trees_, true);
+    nh_.param("temporal_consistency", temporal_consistency_, true);
+    nh_.param("temporal_translation_m", temporal_translation_m_, 0.20);
+    nh_.param("temporal_yaw_deg", temporal_yaw_deg_, 3.0);
+    nh_.param("temporal_window_s", temporal_window_s_, 6.0);
+    if (!std::isfinite(max_clock_skew_) || max_clock_skew_ < 0.0) max_clock_skew_ = 0.0;
+    if (!std::isfinite(temporal_window_s_) || temporal_window_s_ <= 0.0) temporal_window_s_ = 6.0;
 
+    nh_.param("triangle_knn", tri_config_.triangle_knn, tri_config_.triangle_knn);
     nh_.param("triangle_min_side", tri_config_.triangle_min_side, tri_config_.triangle_min_side);
     nh_.param("triangle_max_side", tri_config_.triangle_max_side, tri_config_.triangle_max_side);
     nh_.param("isosceles_threshold", tri_config_.isosceles_threshold, tri_config_.isosceles_threshold);
@@ -129,8 +334,9 @@ private:
 
   void selfTreeCallback(const drone_detect_lidar::TreeDetection::ConstPtr& msg) {
     try {
+      const auto trees = merge_duplicate_trees_ ? fuseDuplicateTrees(msg) : msg;
       std::lock_guard<std::mutex> lock(data_mutex_);
-      self_trees_ = msg;
+      self_trees_ = trees;
       has_self_trees_ = true;
     } catch (const std::exception& e) {
       ROS_ERROR_THROTTLE(2.0, "[TreeLocNode] Exception in selfTreeCallback: %s", e.what());
@@ -139,8 +345,9 @@ private:
 
   void neighborTreeCallback(const drone_detect_lidar::TreeDetection::ConstPtr& msg) {
     try {
+      const auto trees = merge_duplicate_trees_ ? fuseDuplicateTrees(msg) : msg;
       std::lock_guard<std::mutex> lock(data_mutex_);
-      neighbor_trees_ = msg;
+      neighbor_trees_ = trees;
       has_neighbor_trees_ = true;
     } catch (const std::exception& e) {
       ROS_ERROR_THROTTLE(2.0, "[TreeLocNode] Exception in neighborTreeCallback: %s", e.what());
@@ -169,23 +376,23 @@ private:
 
   // ===== Triangle construction (HashReg build_stdesc style) =====
   std::vector<Triangle2D, Eigen::aligned_allocator<Triangle2D>>
-  buildTriangles(const std::vector<drone_detect_lidar::Tree>& trees) {
+  buildTriangles(const std::vector<Eigen::Vector2d>& pts) {
     std::vector<Triangle2D, Eigen::aligned_allocator<Triangle2D>> tris;
-    size_t N = trees.size();
+    size_t N = pts.size();
     if (N < 3) return tris;
 
     // Build PCL KDTree for efficient KNN
     pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZ>);
     cloud->points.resize(N);
     for (size_t i = 0; i < N; i++) {
-      cloud->points[i].x = trees[i].x;
-      cloud->points[i].y = trees[i].y;
+      cloud->points[i].x = pts[i].x();
+      cloud->points[i].y = pts[i].y();
       cloud->points[i].z = 0.0;
     }
     pcl::KdTreeFLANN<pcl::PointXYZ> kdtree;
     kdtree.setInputCloud(cloud);
 
-    const int K = std::min((int)N, 5);
+    const int K = std::min(static_cast<int>(N), std::max(3, tri_config_.triangle_knn));
 
     std::set<std::tuple<int,int,int>> seen;
 
@@ -202,22 +409,23 @@ private:
           int j = nn_indices[m];
           int k = nn_indices[n_idx];
 
-          Eigen::Vector2d A = Eigen::Vector2d(trees[i].x, trees[i].y);
-          Eigen::Vector2d B = Eigen::Vector2d(trees[j].x, trees[j].y);
-          Eigen::Vector2d C = Eigen::Vector2d(trees[k].x, trees[k].y);
+          const Eigen::Vector2d& A = pts[i];
+          const Eigen::Vector2d& B = pts[j];
+          const Eigen::Vector2d& C = pts[k];
 
           // Side lengths
           double d_ab = (A - B).norm();
           double d_ac = (A - C).norm();
           double d_bc = (B - C).norm();
 
-          // Sort: a <= b <= c
-          double sides[3] = {d_ab, d_ac, d_bc};
-          if (sides[0] > sides[1]) std::swap(sides[0], sides[1]);
-          if (sides[1] > sides[2]) std::swap(sides[1], sides[2]);
-          if (sides[0] > sides[1]) std::swap(sides[0], sides[1]);
-
-          double a = sides[0], b = sides[1], c = sides[2];
+          // Order each vertex by its opposite edge, independent of detection
+          // order and of which vertex the nearest-neighbor search started at.
+          const double opposite[] = {d_bc, d_ac, d_ab};
+          int order[] = {0, 1, 2};
+          std::sort(order, order + 3, [&](int lhs, int rhs) {
+            return opposite[lhs] < opposite[rhs];
+          });
+          const double a = opposite[order[0]], b = opposite[order[1]], c = opposite[order[2]];
 
           // Filter: side length range
           if (a < tri_config_.triangle_min_side || c > tri_config_.triangle_max_side) continue;
@@ -235,16 +443,19 @@ private:
           seen.insert(key);
 
           Triangle2D tri;
-          tri.A = A;
-          tri.B = B;
-          tri.C = C;
+          const Eigen::Vector2d vertices[] = {A, B, C};
+          const int ids[] = {static_cast<int>(i), j, k};
+          tri.A = vertices[order[0]];
+          tri.B = vertices[order[1]];
+          tri.C = vertices[order[2]];
           tri.a = a;
           tri.b = b;
           tri.c = c;
+          tri.signed_area2 = (tri.B.x() - tri.A.x()) * (tri.C.y() - tri.A.y()) -
+                             (tri.B.y() - tri.A.y()) * (tri.C.x() - tri.A.x());
           tri.center = (A + B + C) / 3.0;
-          tri.idx[0] = i;
-          tri.idx[1] = j;
-          tri.idx[2] = k;
+          for (int v = 0; v < 3; ++v)
+            tri.idx[v] = ids[order[v]];
 
           tris.push_back(tri);
         }
@@ -258,11 +469,13 @@ private:
   std::pair<Eigen::Vector2d, Eigen::Matrix2d>
   triangleSolver(const Triangle2D& src, const Triangle2D& dst) {
     // Centerized vertices
-    Eigen::Matrix2d src_mat, dst_mat;
+    Eigen::Matrix<double, 2, 3> src_mat, dst_mat;
     src_mat.col(0) = src.A - src.center;
     src_mat.col(1) = src.B - src.center;
+    src_mat.col(2) = src.C - src.center;
     dst_mat.col(0) = dst.A - dst.center;
     dst_mat.col(1) = dst.B - dst.center;
+    dst_mat.col(2) = dst.C - dst.center;
 
     Eigen::Matrix2d H = src_mat * dst_mat.transpose();
 
@@ -386,17 +599,56 @@ private:
       neighbor_odom_snap = neighbor_odom_;
     }
 
-    // Stamp the opt-in estimate with the oldest source instead of the timer tick.
-    ros::Time match_stamp;
+    const auto now = ros::Time::now();
+    const auto self_stamp = self_trees_snap->header.stamp;
+    const auto neighbor_stamp = neighbor_trees_snap->header.stamp;
+    const auto match_stamp = std::min(self_stamp, neighbor_stamp);
+    const double temporal_window = max_source_age_ > 0.0 ? max_source_age_ : temporal_window_s_;
+    const auto fresh = [&](const ros::Time& stamp) {
+      if (stamp.isZero()) return false;
+      const double age = (now - stamp).toSec();
+      return age >= -max_clock_skew_ && age <= max_source_age_;
+    };
     if (max_source_age_ > 0.0) {
-      const auto now = ros::Time::now();
-      match_stamp = std::min(self_trees_snap->header.stamp, neighbor_trees_snap->header.stamp);
-      const auto fresh = [&](const ros::Time& stamp) {
-        return !stamp.isZero() && stamp <= now && (now - stamp).toSec() <= max_source_age_;
-      };
-      if (!fresh(self_trees_snap->header.stamp) || !fresh(neighbor_trees_snap->header.stamp) ||
-          !fresh(self_odom_snap->header.stamp) || !fresh(neighbor_odom_snap->header.stamp))
+      const auto self_odom_stamp = self_odom_snap->header.stamp;
+      const auto neighbor_odom_stamp = neighbor_odom_snap->header.stamp;
+      if (!fresh(self_odom_stamp) || !fresh(neighbor_odom_stamp) ||
+          !fresh(self_stamp) || !fresh(neighbor_stamp)) {
+        const auto age_or_nan = [&](const ros::Time& stamp) {
+          return stamp.isZero() ? std::numeric_limits<double>::quiet_NaN() : (now - stamp).toSec();
+        };
+        ROS_WARN_THROTTLE(5.0,
+                          "[TreeLocNode] Dropping stale or future-skewed input "
+                          "(max_source_age=%.2fs, max_clock_skew=%.2fs): "
+                          "age_s(self_tree=%.2f, neighbor_tree=%.2f, self_odom=%.2f, neighbor_odom=%.2f)",
+                          max_source_age_, max_clock_skew_,
+                          age_or_nan(self_stamp), age_or_nan(neighbor_stamp),
+                          age_or_nan(self_odom_stamp), age_or_nan(neighbor_odom_stamp));
         return;
+      }
+    }
+    if (temporal_consistency_ && (self_stamp.isZero() || neighbor_stamp.isZero())) {
+      ROS_WARN_THROTTLE(5.0,
+                        "[TreeLocNode] Zero tree timestamp (self_zero=%d, neighbor_zero=%d); "
+                        "skipping temporal consistency match",
+                        static_cast<int>(self_stamp.isZero()),
+                        static_cast<int>(neighbor_stamp.isZero()));
+      return;
+    }
+
+    MatchHistory* history = nullptr;
+    PlanarEstimate previous_pending;
+    if (temporal_consistency_) {
+      if (now < last_check_) histories_.clear();  // Simulated clock restarted.
+      last_check_ = now;
+      history = &histories_[neighbor_trees_snap->drone_id];
+      if (self_stamp <= history->self_stamp || neighbor_stamp <= history->neighbor_stamp)
+        return;
+      history->self_stamp = self_stamp;
+      history->neighbor_stamp = neighbor_stamp;
+      // An intervening failed registration breaks a pending confirmation.
+      previous_pending = history->pending;
+      history->pending = {};
     }
 
     // ===== Step 0: Distance filter =====
@@ -422,17 +674,38 @@ private:
     const auto& self_trees = self_trees_snap->trees;
     const auto& neighbor_trees = neighbor_trees_snap->trees;
 
-    if (self_trees.size() < 3 || neighbor_trees.size() < 3) {
-      ROS_WARN_THROTTLE(5.0, "[TreeLocNode] Not enough trees: self=%zu, neighbor=%zu (need >=3 each)",
-                       self_trees.size(), neighbor_trees.size());
+    const int required = std::max(3, min_common_trees_);
+    if (self_trees.size() < static_cast<size_t>(required) ||
+        neighbor_trees.size() < static_cast<size_t>(required)) {
+      ROS_WARN_THROTTLE(5.0, "[TreeLocNode] Not enough trees: self=%zu, neighbor=%zu (need >=%d each)",
+                       self_trees.size(), neighbor_trees.size(), required);
       return;
     }
 
     // ===== Step 2: Triangle hash matching + voting verification =====
+    // Evaluate leaning trunks at a common slice height (clamped to each observed
+    // segment to avoid extrapolation) so UAVs flying at different altitudes build
+    // geometrically consistent triangles.
+    const double z_slice = commonSliceZ(self_trees, neighbor_trees);
+    std::vector<Eigen::Vector2d> self_pts(self_trees.size());
+    std::vector<Eigen::Vector2d> neighbor_pts(neighbor_trees.size());
+    std::vector<double> self_eval_z(self_trees.size(), std::numeric_limits<double>::quiet_NaN());
+    std::vector<double> neighbor_eval_z(neighbor_trees.size(), std::numeric_limits<double>::quiet_NaN());
+    bool has_nonvertical = false;
+    for (size_t i = 0; i < self_trees.size(); ++i) {
+      self_pts[i] = xyAtZ(self_trees[i], z_slice, &self_eval_z[i]);
+      if (hasValidAxis(self_trees[i]) && unitAxis(self_trees[i]).head<2>().squaredNorm() > 1e-8)
+        has_nonvertical = true;
+    }
+    for (size_t i = 0; i < neighbor_trees.size(); ++i) {
+      neighbor_pts[i] = xyAtZ(neighbor_trees[i], z_slice, &neighbor_eval_z[i]);
+      if (hasValidAxis(neighbor_trees[i]) && unitAxis(neighbor_trees[i]).head<2>().squaredNorm() > 1e-8)
+        has_nonvertical = true;
+    }
 
     // 2a. Build triangles
-    auto self_tris = buildTriangles(self_trees);
-    auto neighbor_tris = buildTriangles(neighbor_trees);
+    auto self_tris = buildTriangles(self_pts);
+    auto neighbor_tris = buildTriangles(neighbor_pts);
 
     if (self_tris.empty() || neighbor_tris.empty()) {
       ROS_WARN_THROTTLE(5.0, "[TreeLocNode] No valid triangles: self=%zu, neighbor=%zu (from %zu, %zu trees)",
@@ -494,9 +767,18 @@ private:
 
         for (int si : it->second) {
           hash_hits++;
-          if (edgeDist(self_tris[si], neighbor_tris[ni]) < dis_threshold) {
+          // Proper 2D rigid motions preserve vertex orientation; reject clear mirror pairs.
+          const auto& s_tri = self_tris[si];
+          const auto& n_tri = neighbor_tris[ni];
+          if (s_tri.signed_area2 * n_tri.signed_area2 < 0.0 &&
+              s_tri.c > 0.0 && n_tri.c > 0.0 &&
+              std::min(std::abs(s_tri.signed_area2) / s_tri.c,
+                       std::abs(n_tri.signed_area2) / n_tri.c) > tri_config_.geom_verify_dist) {
+            continue;
+          }
+          if (edgeDist(s_tri, n_tri) < dis_threshold) {
             edge_pass++;
-            double centroid_dist = (self_tris[si].center - neighbor_tris[ni].center).norm();
+            double centroid_dist = (s_tri.center - n_tri.center).norm();
             if (centroid_dist > max_centroid_dist_) continue;
             centroid_pass++;
 
@@ -521,82 +803,65 @@ private:
     // Trees are in world coordinates, so odometry-based prior is not applicable
     // (tree-to-tree transform ≈ sensor drift, NOT drone-to-drone separation).
     // Rely purely on geometric voting to identify correct matches.
-    int best_vote = 0;
-    Eigen::Vector2d t_best(0, 0);
-    Eigen::Matrix2d R_best = Eigen::Matrix2d::Identity();
-
-    // Pre-build point list for fast verification
-    std::vector<Eigen::Vector2d> self_pts(self_trees.size());
-    std::vector<Eigen::Vector2d> neighbor_pts(neighbor_trees.size());
-    for (size_t i = 0; i < self_trees.size(); i++)
-      self_pts[i] << self_trees[i].x, self_trees[i].y;
-    for (size_t i = 0; i < neighbor_trees.size(); i++)
-      neighbor_pts[i] << neighbor_trees[i].x, neighbor_trees[i].y;
-
-    for (size_t m = 0; m < candidate_matches.size(); m++) {
-      std::pair<Eigen::Vector2d, Eigen::Matrix2d> result =
-        triangleSolver(self_tris[candidate_matches[m].self_idx],
-                        neighbor_tris[candidate_matches[m].neighbor_idx]);
-      Eigen::Vector2d t = result.first;
-      Eigen::Matrix2d R = result.second;
-
-      int vote = 0;
-      for (size_t i = 0; i < self_pts.size(); i++) {
-        Eigen::Vector2d transformed = R * self_pts[i] + t;
-        for (size_t j = 0; j < neighbor_pts.size(); j++) {
-          if ((neighbor_pts[j] - transformed).norm() < tri_config_.geom_verify_dist) {
-            vote++;
-            break;
-          }
-        }
-      }
-
-      // Keep candidate with highest vote (first wins on tie)
-      if (vote > best_vote) {
-        best_vote = vote;
-        t_best = t;
-        R_best = R;
-      }
-    }
-
-    if (best_vote < 3) {
-      ROS_INFO_THROTTLE(2.0, "[TreeLocNode] Triangle vote too low: %d", best_vote);
-      return;
-    }
-
-    ROS_INFO("[TreeLocNode] Best triangle match vote: %d", best_vote);
-
-    // 2d. Collect correspondences using best (t, R)
     struct MatchedPair {
-      int self_idx;
-      int neighbor_idx;
-      double dist;
+      size_t self_idx, neighbor_idx;
+      double squared_error;
     };
-    std::vector<MatchedPair> matched_pairs;
-    std::vector<bool> neighbor_used(neighbor_trees.size(), false);
+    std::vector<MatchedPair> matched_pairs, edges, pairs;
+    std::vector<bool> self_used(self_trees.size()), neighbor_used(neighbor_trees.size());
+    const double radius = tri_config_.geom_verify_dist;
+    if (!(radius > 0.0)) return;
+    double best_error = 0.0;
 
-    for (size_t i = 0; i < self_pts.size(); i++) {
-      Eigen::Vector2d transformed = R_best * self_pts[i] + t_best;
-      double best_dist = tri_config_.geom_verify_dist;
-      int best_j = -1;
-      for (size_t j = 0; j < neighbor_pts.size(); j++) {
-        if (neighbor_used[j]) continue;
-        double d = (neighbor_pts[j] - transformed).norm();
-        if (d < best_dist) {
-          best_dist = d;
-          best_j = (int)j;
+    for (const auto& candidate : candidate_matches) {
+      const auto transform = triangleSolver(self_tris[candidate.self_idx],
+                                            neighbor_tris[candidate.neighbor_idx]);
+      edges.clear();
+      for (size_t i = 0; i < self_pts.size(); ++i) {
+        const Eigen::Vector2d transformed = transform.second * self_pts[i] + transform.first;
+        for (size_t j = 0; j < neighbor_pts.size(); ++j) {
+          double d2;
+          if (has_nonvertical &&
+              std::isfinite(self_eval_z[i]) && std::isfinite(neighbor_eval_z[j]) &&
+              std::abs(self_eval_z[i] - neighbor_eval_z[j]) > 1e-6) {
+            // Sloped terrain fallback: re-evaluate this pair at its own overlap height.
+            const double z_ij = pairEvalZ(self_trees[i], neighbor_trees[j]);
+            const Eigen::Vector2d p_ij = xyAtZ(self_trees[i], z_ij);
+            const Eigen::Vector2d q_ij = xyAtZ(neighbor_trees[j], z_ij);
+            d2 = (q_ij - (transform.second * p_ij + transform.first)).squaredNorm();
+          } else {
+            d2 = (neighbor_pts[j] - transformed).squaredNorm();
+          }
+          if (d2 < radius * radius) edges.push_back({i, j, d2});
         }
       }
-      if (best_j >= 0) {
-        matched_pairs.push_back({(int)i, best_j, best_dist});
-        neighbor_used[best_j] = true;
+
+      // Greedy nearest edges, with neither endpoint allowed to vote twice.
+      std::stable_sort(edges.begin(), edges.end(), [](const MatchedPair& a, const MatchedPair& b) {
+        return a.squared_error < b.squared_error;
+      });
+      std::fill(self_used.begin(), self_used.end(), false);
+      std::fill(neighbor_used.begin(), neighbor_used.end(), false);
+      pairs.clear();
+      double error = 0.0;
+      for (const auto& edge : edges) {
+        if (self_used[edge.self_idx] || neighbor_used[edge.neighbor_idx]) continue;
+        self_used[edge.self_idx] = neighbor_used[edge.neighbor_idx] = true;
+        pairs.push_back(edge);
+        error += edge.squared_error;
+      }
+      // Reuse the exact winning pairs for SVD and visualization.
+      if (pairs.size() > matched_pairs.size() ||
+          (pairs.size() == matched_pairs.size() && error < best_error)) {
+        matched_pairs.swap(pairs);
+        best_error = error;
       }
     }
 
     // ===== Step 3: Quantity check =====
-    if (static_cast<int>(matched_pairs.size()) < min_common_trees_) {
+    if (static_cast<int>(matched_pairs.size()) < required) {
       ROS_WARN_THROTTLE(2.0, "[TreeLocNode] Not enough common trees: %zu (need %d)",
-                        matched_pairs.size(), min_common_trees_);
+                        matched_pairs.size(), required);
       return;
     }
 
@@ -616,23 +881,30 @@ private:
     // Normalize so weights sum to 1 (numerical stability, doesn't change the solution)
     weights /= weight_sum;
 
+    // Evaluate each matched trunk pair at its own vertical overlap midpoint so
+    // leaning trunks observed at different heights share an unbiased XY reference.
+    std::vector<Eigen::Vector2d> matched_self_pts(n), matched_peer_pts(n);
+    for (int i = 0; i < n; ++i) {
+      const Tree& st = self_trees[matched_pairs[i].self_idx];
+      const Tree& nt = neighbor_trees[matched_pairs[i].neighbor_idx];
+      const double z_ij = pairEvalZ(st, nt);
+      matched_self_pts[i] = xyAtZ(st, z_ij);
+      matched_peer_pts[i] = xyAtZ(nt, z_ij);
+    }
+
     // Weighted centroids
     Eigen::Vector2d mu_P(0, 0), mu_Q(0, 0);
     for (int i = 0; i < n; i++) {
-      mu_P(0) += weights(i) * self_trees[matched_pairs[i].self_idx].x;
-      mu_P(1) += weights(i) * self_trees[matched_pairs[i].self_idx].y;
-      mu_Q(0) += weights(i) * neighbor_trees[matched_pairs[i].neighbor_idx].x;
-      mu_Q(1) += weights(i) * neighbor_trees[matched_pairs[i].neighbor_idx].y;
+      mu_P += weights(i) * matched_self_pts[i];
+      mu_Q += weights(i) * matched_peer_pts[i];
     }
 
     // Weighted centered points (scaled by sqrt(w_i))
     Eigen::MatrixXd P_w(2, n), Q_w(2, n);
     for (int i = 0; i < n; i++) {
       double sqrt_w = std::sqrt(weights(i));
-      P_w(0, i) = sqrt_w * (self_trees[matched_pairs[i].self_idx].x - mu_P(0));
-      P_w(1, i) = sqrt_w * (self_trees[matched_pairs[i].self_idx].y - mu_P(1));
-      Q_w(0, i) = sqrt_w * (neighbor_trees[matched_pairs[i].neighbor_idx].x - mu_Q(0));
-      Q_w(1, i) = sqrt_w * (neighbor_trees[matched_pairs[i].neighbor_idx].y - mu_Q(1));
+      P_w.col(i) = sqrt_w * (matched_self_pts[i] - mu_P);
+      Q_w.col(i) = sqrt_w * (matched_peer_pts[i] - mu_Q);
     }
 
     Eigen::Matrix2d H = P_w * Q_w.transpose();
@@ -657,13 +929,8 @@ private:
     // Weighted RMS residual (using same weights as SVD)
     double wrms_residual = 0;
     for (int i = 0; i < n; i++) {
-      double sx = self_trees[matched_pairs[i].self_idx].x;
-      double sy = self_trees[matched_pairs[i].self_idx].y;
-      double nx = neighbor_trees[matched_pairs[i].neighbor_idx].x;
-      double ny = neighbor_trees[matched_pairs[i].neighbor_idx].y;
-      double dx = nx - (R(0,0) * sx + R(0,1) * sy + t(0));
-      double dy = ny - (R(1,0) * sx + R(1,1) * sy + t(1));
-      wrms_residual += weights(i) * (dx*dx + dy*dy);
+      const Eigen::Vector2d err = matched_peer_pts[i] - (R * matched_self_pts[i] + t);
+      wrms_residual += weights(i) * err.squaredNorm();
     }
     wrms_residual = std::sqrt(wrms_residual);  // weights already sum to 1
 
@@ -680,6 +947,33 @@ private:
       return;
     }
 
+    if (history) {
+      const PlanarEstimate current{self_stamp, neighbor_stamp, t(0), t(1), yaw};
+      const auto agrees = [&](const PlanarEstimate& other) {
+        if (!other.valid()) return false;
+        const double self_dt = (self_stamp - other.self_stamp).toSec();
+        const double neighbor_dt = (neighbor_stamp - other.neighbor_stamp).toSec();
+        if (self_dt < 0.0 || self_dt > temporal_window ||
+            neighbor_dt < 0.0 || neighbor_dt > temporal_window)
+          return false;
+        if (max_source_age_ > 0.0 &&
+            (!fresh(other.self_stamp) || !fresh(other.neighbor_stamp)))
+          return false;
+        const double angle = std::remainder(current.yaw - other.yaw, 2.0 * M_PI);
+        return std::hypot(current.x - other.x, current.y - other.y) <= temporal_translation_m_ &&
+               std::abs(angle) * 180.0 / M_PI <= temporal_yaw_deg_;
+      };
+      // A single outlier cannot displace an accepted pose. A sustained change can.
+      if (!agrees(history->accepted) && !agrees(previous_pending)) {
+        history->pending = current;
+        ROS_INFO("[TreeLocNode] Holding estimate for temporal confirmation "
+                 "(matched=%d, trans=(%.3f, %.3f), yaw=%.2f deg)",
+                 n, t(0), t(1), yaw_deg);
+        return;
+      }
+      history->accepted = current;
+    }
+
     // ===== Step 6: Publish =====
     last_fitness_ = wrms_residual;
 
@@ -690,7 +984,11 @@ private:
     tree_pose_error_pub_.publish(error_msg);
 
     drone_detect_lidar::TreeRelativePose rel_msg;
-    rel_msg.header.stamp = max_source_age_ > 0.0 ? match_stamp : ros::Time::now();
+    // When max_source_age > 0, clocks are expected to be synchronized so use min(self, neighbor);
+    // otherwise stay on the local host clock (self_stamp) to avoid cross-host clock offset leakage.
+    rel_msg.header.stamp = max_source_age_ > 0.0
+        ? match_stamp
+        : (temporal_consistency_ ? self_stamp : ros::Time::now());
     rel_msg.header.frame_id = self_odom_snap->header.frame_id;
     rel_msg.src_drone_id = drone_id_;
     rel_msg.dst_drone_id = neighbor_trees_snap->drone_id;
@@ -718,11 +1016,9 @@ private:
     pcl_cloud.reserve(n * 2);
     for (int i = 0; i < n; i++) {
       pcl_cloud.push_back(pcl::PointXYZ(
-        self_trees[matched_pairs[i].self_idx].x,
-        self_trees[matched_pairs[i].self_idx].y, 0.0));
+        matched_self_pts[i].x(), matched_self_pts[i].y(), 0.0));
       pcl_cloud.push_back(pcl::PointXYZ(
-        neighbor_trees[matched_pairs[i].neighbor_idx].x,
-        neighbor_trees[matched_pairs[i].neighbor_idx].y, 0.0));
+        matched_peer_pts[i].x(), matched_peer_pts[i].y(), 0.0));
     }
     pcl::toROSMsg(pcl_cloud, pair_vis);
     pair_vis.header.stamp = ros::Time::now();

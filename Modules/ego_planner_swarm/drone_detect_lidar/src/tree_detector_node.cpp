@@ -113,6 +113,9 @@ private:
       tree.z_base = c.z_base;
       tree.height = c.height;
       tree.diameter = 2.0 * c.radius;
+      tree.axis_x = c.axis.x;
+      tree.axis_y = c.axis.y;
+      tree.axis_z = c.axis.z;
       const double coverage_conf = std::min(1.0, static_cast<double>(c.coverage) / kPi);
       const double obs_conf = std::min(1.0, static_cast<double>(c.observations) / 2.0);
       tree.confidence = coverage_conf * obs_conf;
@@ -232,6 +235,9 @@ private:
       det_msg.trees[i].planarity = trees[i].planarity;
       det_msg.trees[i].roundness = trees[i].roundness;
       det_msg.trees[i].confidence = trees[i].confidence;
+      det_msg.trees[i].axis_x = trees[i].axis_x;
+      det_msg.trees[i].axis_y = trees[i].axis_y;
+      det_msg.trees[i].axis_z = trees[i].axis_z;
     }
 
     tree_detection_pub_.publish(det_msg);

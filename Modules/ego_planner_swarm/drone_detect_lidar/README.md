@@ -31,16 +31,26 @@ Fast-LIO2 已能在线提取树干并发布结构化话题。实机可让本模�
 roslaunch fast_lio mapping_mid360.launch uav_id:=1 enable_world_frame:=true \
   tree_trunks:=true
 
-# 检测侧：订阅外部树干并转成 TreeDetection，tree_loc_node 不变
+# 检测侧：订阅外部树干并转成 TreeDetection，匹配前分别处理两机的重复地标
 roslaunch drone_detect_lidar drone_detect_lidar.launch drone_id:=1 \
   use_external_trunks:=true
 ```
 
 `tree_detector_node` 在 `use_external_trunks=true` 时订阅 `~external_trunks`（launch 中重映射到 `/uavN/tree_trunks_data`），按 `external_min_observations`（默认 2）过滤后发布原有 `TreeDetection`。树干坐标与该机 odom 同处一个 LIO 坐标系，多机三角形匹配仍然估计机间变换。
 
-注意：现有的 `ego_fastlio2_one_livox.sh` / `ego_fastlio2_swarm_uav1.sh` **没有自动启用** `tree_trunks`，也**没有启动**本节点；实机多机还需要 neighbor odom/tree relay 与网络配置。当前这些入口需要按上面的命令手动接入，仿真入口仍走 `pcd_render_node` 的旧检测器。
+注意：现有的 `ego_fastlio2_one_livox.sh` / `ego_fastlio2_swarm_uav1.sh` **没有自动启用** `tree_trunks`，也**没有启动**本节点；实机多机还需要 neighbor odom/tree relay 与网络配置。当前这些入口需要按上面的命令手动接入，包内轻量仿真使用 `pcl_render_node` 点云，PX4 双机森林仿真的 `--tree-drift-shadow` 旁路使用 Fast-LIO2 树干。
 
 ---
+
+## 匹配前的重复地标融合
+
+`tree_loc_node` 默认开启私有参数 `~merge_duplicate_trees`。每次收到 `TreeDetection` 时，节点分别处理本机和邻机的单帧列表，再用各自的融合结果构建三角形、投票和配准。Fast-LIO2 的原始地图、`tree_trunks_data` 和 `tree_detection` 保持原样。
+
+- 按树干 ID 排序，只有与组内每条记录都符合条件的地标才能加入该组。两条记录在垂直重叠中点处的 XY 中心距必须小于较小半径，高度区间的交集必须至少覆盖较短树段的 50%。缺少有效高度或直径时保留独立地标。
+- 组内按置信度加权融合树干轴向与 XY（各条记录先对齐到重叠高度再折算到代表记录的 `z_base`，避免倾斜树干因起止高度不同引入偏移）。其余属性取自置信度最高的记录，若置信度相同则优先选择较高树段，再选较小 ID。权重全为零时沿用代表记录的位置。
+- `tree_relative_pose_msg.num_matched_trees` 统计融合后参与配准的对应对数。几何重叠只能判断疑似重复，紧邻或倾斜的树干仍可能误合并。
+
+对照实验可在两机各自的 `drone_detect_lidar.launch` 中传入 `merge_duplicate_trees:=false`。加载工作区后可运行 `rostest drone_detect_lidar tree_order.test` 检查顶点排列、加权融合、相邻树干保留、一对一投票和多帧确认。
 
 ## 目录结构
 
@@ -160,11 +170,11 @@ rostopic echo /uav1/tree_relative_pose_optimized
 │  第2步: 三角形哈希匹配 + 投票验证 (HashReg 思想)                   │
 │    2a: 构造非退化三角形 (KNN 三边排序 + 等腰/等边剔除)             │
 │    2b: 自身三角形建哈希表，邻居三角形 125-voxel (5³) 粗糙匹配      │
-│    2c: 投票验证 + 里程计先验一致性检查                             │
-│    2d: 用最佳变换收集所有对应关系                                  │
+│    2c: 按距离贪心选取一对一树对并计票                             │
+│    2d: 保留获胜候选的对应树对                                      │
 │  第3步: 数量检查 — 共有树数量 < min_common_trees 则跳过            │
 │  第4步: 加权 2D SVD 闭式解 — 求最优 (dx, dy, yaw)                 │
-│  第5步: 质量检查 — 平移 + yaw + RMS残差阈值                        │
+│  第5步: 质量检查 — 平移、偏航、残差和多帧一致性                        │
 │  第6步: 发布 tree_pose_error + TreeRelativePose                   │
 └─────────────────────────────────────────────────────────────────┘
                                │
@@ -281,26 +291,19 @@ tree.z_base = z_min       # 最低点 Z
 
 > 注意：10cm bin + ±2 搜索覆盖了 LiDAR 树检测在不同视角下的位置抖动（约 2-5cm 每棵树），足以处理视点依赖的质心漂移。
 
-#### 第 2c 步: 投票验证 + 里程计先验检查
+#### 第 2c 步 一对一投票
 
-对每个候选三角形对 (HashReg `candidate_frames_verify` 思路):
-1. 用 `triangleSolver`（2D SVD）求解变换 (t, R)
-2. **里程计先验检查** — 用两机里程计差值作为先验 (t_odom)，过滤差异过大的候选：
-   - 平移偏差 > 2.0m → 跳过
-   - yaw 偏差 > 30° + max_yaw_deg → 跳过
-3. 用 (t, R) 变换自身所有树的位置
-4. 检查每棵变换后的树是否在邻居中找到对应树（距离 < `geom_verify_dist`，默认 0.3m）
-5. 统计通过的树数量 = **vote**
+1. 对每个候选三角形对，用 `triangleSolver` 求解平面刚体变换，并将本机树干变换到邻机坐标系。
+2. 收集距离小于 `geom_verify_dist`（默认 0.3 米）的所有树对，按距离从小到大遍历。只在两端都未被占用时接受该树对并计一票。这是贪心配对，密集林区可能漏掉其他可行组合。
+3. 选择票数最多的候选。票数相同时，优先选择树对距离平方和更小的候选。
 
-选 vote 最多且 odom 先验距离最近的 (t_best, R_best) 作为最佳初始变换。如果 max_vote < 3，跳过本次计算。
+#### 第 2d 步 保留对应关系
 
-#### 第 2d 步: 收集对应关系
+加权拟合和树对可视化直接复用获胜候选的配对结果。若 `Tree` 带有有效 3D 轴向（`axis_x/y/z`，由 Fast-LIO2 树干提取保留），三角形构建与粗匹配先将两机树干投影到共同观测切片高度（并限幅在各自观测段内，不外推），最终加权 SVD 与残差计算在每对树干各自的垂直重叠中点求 XY，避免不同航高下倾斜树干的 `z_base` 水平偏移污染配准。里程计只参与第 0 步的机间距离过滤。两机处在同一个规划坐标系时，树干配准估计的是地图间偏差，飞机之间的距离不能作为该偏差的先验。
 
-用最佳变换 (t_best, R_best) 变换自身所有树，对每棵树找最近的未占用邻居树（距离 < `geom_verify_dist`），记录 **1对1** 对应关系。
+#### 第 3 步 数量检查
 
-#### 第 3 步: 数量检查
-
-匹配树对数量 < `min_common_trees`（默认 3）则跳过。
+匹配树对数至少为 `max(3, min_common_trees)`，默认 4 对（在 3 顶点种子三角形外至少再有 1 棵独立共视树干佐证，避免行状林或局部相似造成的持续 3 树假匹配）。粗匹配同时剔除明显相反手性的镜像三角形对。
 
 #### 第 4 步: 加权 2D SVD 闭式解
 
@@ -322,13 +325,20 @@ tree.z_base = z_min       # 最低点 Z
 
 #### 第 5 步: 质量检查
 
-三项检查全部通过才输出结果：
+每次配准先检查以下三个上限。
 
 | 检查项 | 条件 | 默认阈值 |
 |--------|------|---------|
-| 平移量 | ‖t‖ | < 5.0m |
-| yaw 角 | \|θ\| | < 20° |
-| 加权 RMS 残差 | √(Σ wᵢ·\|qᵢ - (R·pᵢ + t)\|²) | < 0.5m |
+| 平移量 | ‖t‖ | ≤ 5.0m |
+| yaw 角 | \|θ\| | ≤ 20° |
+| 加权 RMS 残差 | √(Σ wᵢ·\|qᵢ - (R·pᵢ + t)\|²) | ≤ 0.5m |
+
+默认开启 `temporal_consistency`，每个邻机独立维护历史。双方 `TreeDetection.header.stamp` 都必须严格递增，定时器重算、单侧更新或乱序消息均不能确认下一帧。时间戳更新不保证地图中的每棵树都有新观测。
+
+- 首次发布需要连续两组通过检查的配准，平移差不超过 0.20 米且偏航差不超过 3°。发布当前估计，不取平均值。
+- 单帧跳变暂缓发布。下一组若回到已确认值附近，立即恢复输出。若连续两组支持新的变换，则接受变化。持续误配仍可能通过。
+- `max_source_age` 为正时，树干、里程计和确认历史都受该秒数限制。默认值 0 关闭里程计时效检查，多帧模式仍要求树干和历史在 6 秒以内。使用同一 ROS 时钟，`tree_relative_pose_msg` 取两份树干消息中较早的时间戳。
+- 通过 `drone_detect_lidar.launch temporal_consistency:=false` 可关闭多帧确认，保留一对一投票。若同时设置 `max_source_age:=0`，则沿用原有的定时发布与当前时间戳。
 
 #### 第 6 步: 结果发布
 
@@ -428,6 +438,7 @@ tree.z_base = z_min       # 最低点 Z
 
 | 参数 | 默认值 | 说明 |
 |------|-------|------|
+| `triangle_knn` | 7 | 每棵树构造三角形时的最近邻数（含自身） |
 | `triangle_min_side` | 0.3 | 三角形最小边长 (m) |
 | `triangle_max_side` | 20.0 | 三角形最大边长 (m) |
 | `isosceles_threshold` | 0.1 | 等腰三角形判定阈值 (m) |
@@ -440,7 +451,12 @@ tree.z_base = z_min       # 最低点 Z
 
 | 参数 | 默认值 | 说明 |
 |------|-------|------|
-| `min_common_trees` | 3 | 最少共有树数量 |
+| `min_common_trees` | 4 | 最少共有树数量（默认 4，避免 3 树持续假匹配） |
+| `temporal_consistency` | true | 启用多帧确认（launch 参数） |
+| `temporal_translation_m` | 0.20 | 多帧确认的平移差上限（米） |
+| `temporal_yaw_deg` | 3.0 | 多帧确认的偏航差上限（度） |
+| `temporal_window_s` | 6.0 | 多帧确认历史有效期（秒，仅 `max_source_age <= 0` 时使用；开启 `max_source_age` 时沿用后者） |
+| `max_clock_skew` | 0.5 | 启用 `max_source_age > 0` 时允许的跨主机时钟超前容差（秒） |
 | `drone_dist_threshold` | 10.0 | 无人机距离过滤阈值 (m) |
 | `max_translation` | 5.0 | 最大平移 (m)，质量检查 |
 | `max_yaw_deg` | 20.0 | 最大 yaw (°)，质量检查 |
@@ -565,11 +581,11 @@ tree.z_base = z_min       # 最低点 Z
 
 3. **三角形匹配**: 借鉴 HashReg 算法思想，用三棵树构成的三角形三边长作为指纹进行哈希匹配（10cm bin + 125-voxel 搜索），比距离贪心匹配更鲁棒。等腰/等边三角形被剔除以保证独特性。
 
-4. **里程计先验验证**: 每个候选三角形对求解变换后，先用两机里程计差值做先验检查（平移差 < 2m，yaw < 30°+max_yaw_deg），过滤与里程计矛盾的误匹配。
+4. **里程计过滤** 用机间距离筛选邻机，配准候选按一对一树对数和距离平方和排序。
 
 5. **加权 SVD**: 使用检测置信度的几何平均值作为权重，高置信度（高线性度 + 高圆度 + 多点）的树在配准中贡献更大。
 
-6. **投票验证**: 每个候选三角形对求解变换后，用该变换验证所有树的对应关系，选一致性最好的结果。避免单一误匹配导致的错误输出。
+6. **多帧确认** 首次配准和突变需两组双机树干消息确认。输出频率受更新较慢的一侧限制。
 
 7. **2D 输出**: `tree_pose_error` 只提供水平面内的位姿误差 (dx, dy, yaw)。z、roll、pitch 信息需要从里程计获取。
 

@@ -23,10 +23,12 @@ struct TreeInfo {
   double planarity;      // PCA 平面度 [0,1]
   double roundness;      // 横截面圆度 [0,1]
   double confidence;     // 检测置信度 [0,1]
+  double axis_x, axis_y, axis_z;  // 树干单位轴向（向上，默认竖直）
 
   TreeInfo()
     : id(0), x(0), y(0), z_base(0), height(0), diameter(0),
-      linearity(0), planarity(0), roundness(0), confidence(0) {}
+      linearity(0), planarity(0), roundness(0), confidence(0),
+      axis_x(0), axis_y(0), axis_z(1) {}
 };
 
 struct TreeDetectorConfig {

@@ -13,6 +13,7 @@ struct Triangle2D {
   Eigen::Vector2d A, B, C;
   Eigen::Vector2d center;
   double a, b, c;  // sorted: a < b < c
+  double signed_area2;  // 2x signed area of (A, B, C); sign is invariant under SO(2)
   int idx[3];
 };
 
@@ -32,6 +33,7 @@ struct TriKeyHash {
 };
 
 struct TriangleMatchConfig {
+  int triangle_knn;
   double triangle_min_side;
   double triangle_max_side;
   double isosceles_threshold;
@@ -40,7 +42,7 @@ struct TriangleMatchConfig {
   double geom_verify_dist;
 
   TriangleMatchConfig()
-    : triangle_min_side(0.3), triangle_max_side(20.0),
+    : triangle_knn(7), triangle_min_side(0.3), triangle_max_side(20.0),
       isosceles_threshold(0.1), equilateral_threshold(0.15),
       rough_dis_ratio(0.05), geom_verify_dist(0.3) {}
 };

@@ -133,6 +133,11 @@ add_dependencies(tree_loc_node
   ${catkin_EXPORTED_TARGETS}
 )
 
+if(CATKIN_ENABLE_TESTING)
+  find_package(rostest REQUIRED)
+  add_rostest(test/tree_order.test DEPENDENCIES tree_loc_node)
+endif()
+
 if(GTSAM_FOUND)
   add_executable(tree_graph_node src/tree_graph_node.cpp)
   target_link_libraries(tree_graph_node
