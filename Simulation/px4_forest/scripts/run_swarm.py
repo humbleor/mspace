@@ -4,6 +4,7 @@
 import argparse
 from collections import deque
 from dataclasses import dataclass, field
+import gc
 import json, os, shutil, signal, subprocess, sys, threading, time, traceback
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -303,6 +304,7 @@ def main(argv=None):
                 d,
                 goals,
                 grid=v.grid,
+                strict_grid_tracking=v.strict_grid_tracking,
                 world_frame=True,
                 uav_id=v.uav_id,
                 swarm_num=len(specs),
@@ -487,6 +489,9 @@ def main(argv=None):
                     0.1,
                     window=tuple(a.template_window),
                 )
+                # Reclaim cyclic rosbag index data before the timed sensor loop.
+                # A full collection during flight can exceed the 0.4 s lag budget.
+                gc.collect()
             cfg = yaml.safe_load(
                 (ROOT / "Modules/fast_lio2/config/mid360.yaml").read_text()
             )
@@ -1075,7 +1080,7 @@ def main(argv=None):
                         position = np.asarray(c.world[-1][1:4])
                         reached = False
                         if index < len(c.goals):
-                            if c.spec.grid is not None and index >= 1:
+                            if c.spec.grid is not None and not c.spec.strict_grid_tracking and index >= 1:
                                 reached = continuous_waypoint_reached(
                                     c.goals[index - 1],
                                     c.accepted[index],
@@ -1314,7 +1319,7 @@ def main(argv=None):
                     )
                     if not collision["passed"]:
                         vehicle_errors.append("Forest clearance acceptance failed")
-            if c.trigger_at is not None and c.spec.grid is not None:
+            if c.trigger_at is not None and c.spec.grid is not None and not c.spec.strict_grid_tracking:
                 world_arr = np.asarray(c.world, dtype=float).reshape(-1, 8)
                 requested = ordered_continuous_waypoints(
                     world_arr, c.goals, c.trigger_at

@@ -225,6 +225,30 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(load_fleet(data)[0].goals,
                          ((10., 5., 2.), (10., 6., 2.), (12., 6., 2.), (12., 5., 2.)))
 
+    def test_strict_grid_tracking_is_opt_in_and_requires_grid(self):
+        data = config(1)
+        row = data["vehicles"][0]
+        row["strict_grid_tracking"] = True
+        with self.assertRaisesRegex(ValueError, "strict_grid_tracking"):
+            load_fleet(data)
+        row.pop("goals")
+        row["initial"] = [-2, -1, 0, np.pi / 2]
+        row["grid"] = {
+            "frame": "world", "grid_direction": 1,
+            "box_x": {"min": -2, "max": 2, "step": 4},
+            "box_y": {"min": -1, "max": 3, "step": 4},
+            "box_z": {"min": 2, "max": 2, "step": 1},
+        }
+        row["strict_grid_tracking"] = "false"
+        with self.assertRaisesRegex(ValueError, "strict_grid_tracking"):
+            load_fleet(data)
+        del row["strict_grid_tracking"]
+        self.assertFalse(load_fleet(data)[0].strict_grid_tracking)
+        row["strict_grid_tracking"] = True
+        spec = load_fleet(data)[0]
+        self.assertTrue(spec.strict_grid_tracking)
+        self.assertEqual(spec.goals, ((-2., -1., 2.), (-2., 3., 2.), (2., 3., 2.), (2., -1., 2.)))
+
     def test_invalid_or_ambiguous_grids_rejected(self):
         import copy
 
@@ -342,6 +366,9 @@ class FleetTests(unittest.TestCase):
                 params = {e.get("name"): e.get("value") for e in planner.findall("param")}
                 prefix = "/uav_%d_ego_planner_node/fsm/" % row["uav_id"]
                 self.assertNotIn(prefix + "waypoint_num", params)
+                self.assertEqual(params[prefix + "strict_waypoint_tracking"],
+                                 str(spec.strict_grid_tracking).lower())
+                self.assertEqual(int(info["overrides"]["grid_direction"]), spec.grid["grid_direction"])
 
     def test_unresponsive_service_cannot_block_shutdown(self):
         import threading, time

@@ -154,7 +154,7 @@ bash Simulation/start.sh swarm \
 
 `--use-bridge` 用于 forest 阶段；hover 不启动 EGO，传入该组合会报错。桥只承载轨迹，状态/readiness 等仍使用本次共享 ROS Master 下的话题。
 
-双机示例 [fleet_two.json](px4_forest/config/fleet_two.json) 起点为 `[-2, 0, 0, 0]` / `[-2, 3, 0, 0]`，三机示例 [fleet_three.json](px4_forest/config/fleet_three.json) 为 `[-2, 0, 0, 0]` / `[-2, 3, 0, 0]` / `[-2, -4, 0, 0]`（追加 `--fleet Simulation/px4_forest/config/fleet_three.json` 即可启动）。每机 `grid` 使用 `box_x / box_y / box_z`（向下兼容 `x / y / z`）与 `frame: "local"`（按 `initial` 平移，要求 `yaw = 0`）或 `"world"` 自动生成航点，也可改用显式 `goals`，两者二选一。
+双机示例 [fleet_two.json](px4_forest/config/fleet_two.json) 起点为 `[-4, 0, 0, 0]` / `[-3.5, -1.5, 0, π/2]`（同区域交叉分层 `world` 网格，启用 `strict_grid_tracking: true`），三机示例 [fleet_three.json](px4_forest/config/fleet_three.json) 为 `[-2, 0, 0, 0]` / `[-2, 3, 0, 0]` / `[-2, -4, 0, 0]`（追加 `--fleet Simulation/px4_forest/config/fleet_three.json` 即可启动）。每机 `grid` 使用 `box_x / box_y / box_z`（向下兼容 `x / y / z`）与 `frame: "local"`（按 `initial` 平移，要求 `yaw = 0`）或 `"world"` 自动生成航点，也可改用显式 `goals`，两者二选一。
 
 单机与多机森林模式启动时均会自动根据点云生成 CSF 视觉地形网格并向下延伸补齐 Mid-360 盲区内的接地树干段（`trunk_ground`，参与物理碰撞）；多机森林模式默认在各机 `z = 0` 出生点脚下清理 `r <= 0.55 m, z <= 0.35 m` 的低矮草皮点以防雷达被地面面元遮挡（不动 `z > 0.35 m` 障碍物，可用 `--no-clear-takeoff-pads` 关闭）。多机入口默认同时启动 RViz 和 Gazebo，可用 `--gui gazebo` / `--gui rviz` 只开一个窗口，或 `--gui none` 无窗口运行；每机独立雷达/IMU、LIO、MAVROS 和规划控制链。配置、坐标、速度、验收与验证边界见 [多机说明](px4_forest/docs/fleet.md)。
 

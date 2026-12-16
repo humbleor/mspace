@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "Simulation/px4_forest/scripts"))
 from module_launch import prepare_modules
 from tree_drift_shadow import (
-    Prediction, Registration, apply_planar, inverse_planar, score_predictions,
+    Prediction, Registration, apply_planar, inverse_planar, rotate_planar, score_predictions,
 )
 
 
@@ -23,6 +23,18 @@ class TreeDriftShadowTests(unittest.TestCase):
         reported = apply_planar(world, drift)
         np.testing.assert_allclose(apply_planar(reported, inverse_planar(drift)), world,
                                    atol=1e-12)
+
+    def test_rotate_planar_keeps_leaning_trunk_axis_aligned_with_base(self):
+        base_local = np.array([[1.2, -0.8, 1.5]])
+        axis_local = np.array([[-0.12, 0.07, 0.9903]])
+        s = 1.6
+        top_local = base_local + s * axis_local
+        tf = (-3.5, -1.5, np.pi / 2)
+        drift = (0.2, 0.1, np.deg2rad(3.0))
+        base_out = apply_planar(apply_planar(base_local, tf), drift)
+        top_out = apply_planar(apply_planar(top_local, tf), drift)
+        axis_out = rotate_planar(axis_local, tf[2] + drift[2])
+        np.testing.assert_allclose(base_out + s * axis_out, top_out, atol=1e-12)
 
     def test_scores_paired_predictions_and_reports_unavailable_registration(self):
         points = np.tile([1.5, 0, 2], (4, 1))
@@ -78,6 +90,21 @@ class TreeDriftShadowTests(unittest.TestCase):
         self.assertEqual(len(rows), 6)
         self.assertIsNotNone(rows[0]["corrected_error_m"])
         self.assertTrue(all(row["corrected_error_m"] is None for row in rows[1:]))
+
+    def test_simulated_trunk_fit_is_scoped_to_the_selected_vehicle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            args = (ROOT, out, [[0, 0, 1.2], [5, 0, 2]])
+            for uid in (1, 2):
+                prepare_modules(*args, world_frame=True, swarm_num=2, uav_id=uid,
+                                tree_drift_shadow=True)
+                wrapper = ET.parse(out / "modules.launch").getroot()
+                fit = wrapper.find(f"group[@ns='uav{uid}']/param[@name='tree_trunks/radial_tolerance_m']")
+                self.assertIsNotNone(fit)
+                self.assertAlmostEqual(float(fit.get("value")), 0.045)
+            prepare_modules(*args, world_frame=True)
+            wrapper = ET.parse(out / "modules.launch").getroot()
+            self.assertIsNone(wrapper.find(".//param[@name='tree_trunks/radial_tolerance_m']"))
 
     def test_launch_is_opt_in_and_uses_only_shadow_match_topics(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -17,6 +17,7 @@ class Vehicle:
     initial: tuple
     goals: tuple
     grid: dict = None
+    strict_grid_tracking: bool = False
 
     @property
     def name(self):
@@ -69,6 +70,9 @@ def load_fleet(source):
             raise ValueError("current world adapter requires initial z=0")
         if ("grid" in row) == ("goals" in row):
             raise ValueError("each aircraft needs exactly one of grid or goals")
+        strict_grid_tracking = row.get("strict_grid_tracking", False)
+        if type(strict_grid_tracking) is not bool or (strict_grid_tracking and "grid" not in row):
+            raise ValueError("strict_grid_tracking must be boolean and can only be enabled with grid")
         grid = None
         goals = row.get("goals")
         if "grid" in row:
@@ -118,6 +122,7 @@ def load_fleet(source):
                 tuple(float(x) for x in initial),
                 tuple(tuple(float(x) for x in g) for g in goals),
                 grid,
+                strict_grid_tracking,
             )
         )
     result.sort(key=lambda v: v.uav_id)

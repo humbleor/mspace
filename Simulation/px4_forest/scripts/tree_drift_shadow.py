@@ -26,6 +26,13 @@ def apply_planar(points, transform):
     return result
 
 
+def rotate_planar(vectors, yaw):
+    c, s = cos(yaw), sin(yaw)
+    result = np.array(vectors, dtype=float, copy=True)
+    result[..., :2] = result[..., :2] @ np.array([[c, s], [-s, c]])
+    return result
+
+
 def inverse_planar(transform):
     x, y, yaw = transform
     return (-cos(yaw) * x - sin(yaw) * y, sin(yaw) * x - cos(yaw) * y, -yaw)
@@ -235,16 +242,20 @@ class TreeDriftShadow:
             return
         q = tf.rotation
         yaw = atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y ** 2 + q.z ** 2))
+        drift = self.drift.get(uid, (0, 0, 0))
         points = apply_planar([(tree.x, tree.y) for tree in msg.trees],
                               (tf.translation.x, tf.translation.y, yaw))
-        points = apply_planar(points, self.drift.get(uid, (0, 0, 0)))
-        if not np.isfinite(points).all():
+        points = apply_planar(points, drift)
+        axes = rotate_planar([(tree.axis_x, tree.axis_y) for tree in msg.trees], yaw + drift[2])
+        axis_z = np.asarray([tree.axis_z for tree in msg.trees], dtype=float)
+        if not (np.isfinite(points).all() and np.isfinite(axes).all() and np.isfinite(axis_z).all()):
             return
         normalized = copy.deepcopy(msg)
         normalized.header.frame_id = "world"
-        for tree, (x, y) in zip(normalized.trees, points):
+        for tree, (x, y), (ax, ay) in zip(normalized.trees, points, axes):
             tree.x, tree.y = x, y
             tree.z_base += tf.translation.z
+            tree.axis_x, tree.axis_y = ax, ay
         with self.lock:
             if not self.ready_since.get(uid) or msg.header.stamp.to_sec() < self.ready_since[uid]:
                 return

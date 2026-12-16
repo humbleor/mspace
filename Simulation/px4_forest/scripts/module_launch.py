@@ -114,6 +114,7 @@ def prepare_modules(
     trunk_dump=None,
     tree_drift_shadow=False,
     scan_segments=False,
+    strict_grid_tracking=False,
 ):
     """Bind Modules templates; world_frame enables the per-UAV swarm_frame_adapter path."""
     root, out = Path(root), Path(out)
@@ -155,6 +156,9 @@ def prepare_modules(
 
         if not world_frame or swarm_num != 2 or uav_id not in (1, 2):
             raise ValueError("Tree drift shadow requires world-frame UAVs 1 and 2")
+        # Fixed-radius surfels produce rougher trunk returns than the default LIO fit allows.
+        ET.SubElement(output_scope, "param", name="tree_trunks/radial_tolerance_m",
+                      type="double", value="0.045")
         peer = 3 - uav_id
         shadow = ET.SubElement(
             wrapper, "include",
@@ -277,7 +281,7 @@ def prepare_modules(
     # SITL uses the existing hardware/RC trigger gate: do not start a
     # trajectory before the module controller has completed takeoff.
     scan_segments = bool(scan_segments)
-    strict = not grid and not scan_segments
+    strict = (not grid or strict_grid_tracking) and not scan_segments
     ET.SubElement(
         planner.getroot(), "param",
         name=f"/uav_{uav_id}_ego_planner_node/fsm/scan_segment_tracking",

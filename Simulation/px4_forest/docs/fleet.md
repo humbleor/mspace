@@ -20,8 +20,8 @@ bash Simulation/start.sh swarm \
 
 bash Simulation/start.sh swarm \
   --fleet Simulation/px4_forest/config/fleet_two.json \
-  --scene artifacts/forest_lio/route_125_155.json \
-  --duration 600 --speed .25 \
+  --scene artifacts/forest_lio/flight_20261129-132024/original_start_grid/scene.json \
+  --use-bridge --tree-drift-shadow --duration 300 --speed .25 \
   --output "artifacts/px4_forest/two_forest_$(date +%Y%m%d_%H%M%S)"
 ```
 
@@ -86,35 +86,23 @@ bash Simulation/start.sh swarm \
 - `initial`：公共 forest world 下的 x/y/z/yaw，单位米和弧度。当前适配器要求 z=0、水平静止初始化；起始相对位置和航向视为已知配置。
 - `goals`：公共 world 中的原请求航点，各机可不同；非空且高度至少 0.5 米。森林任务实际起飞高度为 1.2 米。
 - `grid`：与 `goals` 二选一，按本机范围和步长自动生成网格，使用 EGO 原生 `flight_type=3 / generateWps`。两者同时填写会报错。每机最多 300 个网格航点，与原生 EGO 数组容量一致。
-- 出生间距至少 1.2 米，且应满足 `--minimum-separation`；更换场景时必须重新选择出生点和航线。示例位置只针对默认森林准备。
+- 出生间距至少 1.2 米，且应满足 `--minimum-separation`；更换场景时必须重新选择出生点和航线。双机交叉航线示例使用上面命令中指定的森林场景。
 - 增加飞机只需追加记录，无需复制运行器或改写按 UAV 编号分支的代码。CPU、内存和实际传感器积压决定可运行规模。
 
 ### 每机独立网格
 
-`fleet_two.json` 默认配置 UAV1 起点 `[0,0,0,0]`、UAV2 起点 `[0,5,0,0]`。两机分别使用自己的 `grid`，不是共同飞向同一份航点：
+双机示例 `fleet_two.json` 在同一区域布置两组蛇形扫描线。UAV1 从 `[-4, 0, 0, 0]` 起飞，沿 X 往返。UAV2 从 `[-3.5, -1.5, 0, 1.5707963267948966]` 起飞，沿 Y 往返。俯视图中横向和纵向各 3 条扫描线，共有 9 个设计交点。扫描高度相差 1.5 米，实际最小机间距离以 `pair_separation.json` 为准。
 
-| 飞机 | X 范围/步长 | Y 范围/步长 | Z 范围/步长 | 航点数 |
-| --- | --- | --- | --- | --- |
-| UAV1 | 0～20 / 5 | 0～2 / 2 | 2～2 / 2 | 10 |
-| UAV2 | 0～20 / 5 | 5～7 / 2 | 2～2 / 2 | 10 |
+| 飞机 | grid_direction | X 范围 / 步长 (m) | Y 范围 / 步长 (m) | Z (m) | 网格航点 |
+| --- | --- | --- | --- | --- | --- |
+| UAV1 | 0 | -4 至 3 / 3.5 | 0 至 6 / 3 | 2 | 9 |
+| UAV2 | 1 | -3.5 至 2.5 / 3 | -1.5 至 7.5 / 4.5 | 3.5 | 9 |
 
-每机记录中使用以下配置替代 `goals`（此处为 UAV2）：
-
-```json
-"grid": {
-  "waypointDistriFlag": 0,
-  "grid_direction": 0,
-  "x": {"min": 0, "max": 20, "step": 5},
-  "y": {"min": 5, "max": 7, "step": 2},
-  "z": {"min": 2, "max": 2, "step": 2}
-}
-```
-
-范围均为共享 forest world 的绝对坐标，不再叠加 `initial`。两项方向参数可省略，默认均为 0；`waypointDistriFlag` 当前只支持 0（网格），`grid_direction=0` 为 X 折返、Y 推进，1 为 Y 折返、X 推进。每轴必须是有限数值的 `min/max/step`，要求 `min<=max`、`step>0`；生成高度至少 0.5 米。非整除边界的顺序沿用原生生成器，不强制补齐终点。
-
-每机先在自己的起点起飞至 1.2 米，再触发自己的网格任务；生成航点记录在 `uavN/route_goals.json`（首项为起飞点），同一组网格航点用于原请求顺序到达验收。`--prepare-only` 可生成配置并检查每机航点及 launch，不会启动飞行进程。
-
-`--duration` 是整个任务的仿真秒数上限；120 秒不保证完成较长网格，可从 600 秒开始。上述条带只是示例配置，尚未完成这组起点/航线的闭环验收；分开配置航点也不等于已证明机间避碰和森林通行安全。
+- 示例在每架飞机的 `grid` 同级设置 `"strict_grid_tracking": true`，启用 EGO 的 `strict_waypoint_tracking`。仍由原生网格生成器产生航点，按顺序逐点规划，减少在相邻扫描线之间提前转弯。验收分别检查定位和物理轨迹是否按序进入每个原始航点的 0.5 米范围。其他网格省略该字段时仍执行连续轨迹。
+- `grid.frame="world"` 使用共享森林绝对坐标，网格边界不再叠加起点。初始偏航单位为弧度，控制机头朝向。只需改变扫描方向时，调整 `grid_direction` 即可。
+- `grid.frame="local"` 只支持起点平移，要求初始偏航为零。EGO 按世界坐标轴生成网格。若需非零初始偏航，请给出 `world` 网格和绝对范围。
+- `waypointDistriFlag` 仅支持 0。`grid_direction=0` 沿 X 折返、Y 推进，1 沿 Y 折返、X 推进。每轴要求有限的 `min<=max` 和 `step>0`，高度至少 0.5 米。非整除边界沿用原生生成器的顺序。
+- 每机起飞至 1.2 米后触发网格。用 `--prepare-only` 检查 `uavN/route_goals.json` 和 launch。首个航点为起飞点，全程每机共 10 个航点。更换地图后需重新核对起点、航线和高度。运行上面的示例时显式指定 `--scene`，仿真器的默认场景路径不同。
 
 ## 坐标和传感器
 
@@ -135,7 +123,8 @@ bash Simulation/start.sh swarm \
 ```bash
 bash Simulation/start.sh swarm \
   --fleet Simulation/px4_forest/config/fleet_two.json \
-  --use-bridge --gui none --duration 120 --speed .25 \
+  --scene artifacts/forest_lio/flight_20261129-132024/original_start_grid/scene.json \
+  --use-bridge --gui none --duration 300 --speed .25 \
   --output "artifacts/px4_forest/two_bridge_$(date +%Y%m%d_%H%M%S)"
 ```
 
@@ -152,10 +141,16 @@ bash Simulation/start.sh swarm \
 
 在双机森林阶段追加 `--tree-drift-shadow`。Fast-LIO2 提取的树干先按各机启动时的 TF 换算到规划坐标，再送入独立的树干匹配话题。旁路在邻机轨迹到达时取最近的有效变换，在相同仿真时刻比较原始和修正样条。自身位置采用同一时刻的 Gazebo 真值作为评分参考。
 
+仅启用该旁路时，双机仿真为各机设置 `/uavN/tree_trunks/radial_tolerance_m=0.045`。森林 PCD 渲染的树干表面有起伏，原有 0.025 米阈值可能使圆柱内点比例过低。拟合 RMS 上限随容差调整为 0.027 米，单树仍要求至少 60% 内点，旁路仍要求每条轨迹至少有两批观测。实机和其他入口的默认阈值不变。放宽拟合可能产生重复或错误地标，不能把确认轨迹数当作真实树木数量。
+
+配准默认按距离选取一对一树对，至少需要 4 对（在 3 顶点种子三角形外至少再有 1 棵独立树干佐证，构造三角形默认使用 `triangle_knn=7`）。Fast-LIO2 树干的 3D 轴向（`axis_x/y/z`）会随 `TreeDetection` 保留并按 TF/注入偏航同步旋转；配准在两机观测段的共同重叠高度处评估倾斜树干的 XY，避免分层飞行下 `z_base` 高度差引入系统偏移。首次发布和突变都需要两组配准结果相互确认，平移差上限 0.20 米，偏航差上限 3°。两机树干时间戳必须都向前推进，历史有效期为 6 秒。短时重叠或仅有 3 棵共视树时不会输出配准。
+
+排查无配准时，先在 `tree_drift_shadow.json` 里看每机的 `fast_lio_trunk_inputs`。若 `snapshots` 大于零而 `max_cylinders` 为零，说明收到的圆柱数组一直为空。若有圆柱但 `max_confirmed` 为零，检查跨批关联。两机都有确认树干后，再检查 `tree_snapshots`、`accepted_registration_updates` 和 `paired_samples`。两机各有三棵树也未必是三棵共同观测的树。
+
 ```bash
 bash Simulation/start.sh swarm --fleet Simulation/px4_forest/config/fleet_two.json \
   --scene "$SCENE" --output "$OUTPUT" --gui none --use-bridge \
-  --tree-drift-shadow
+  --tree-drift-shadow --duration 300 --speed .25
 ```
 
 将 `SCENE` 指向已有的森林场景 JSON，将 `OUTPUT` 指向空的输出目录。零注入运行后，可用另一个空目录追加 `--tree-shadow-drift 0.2 0.1 3`，给 UAV2 的旁路树干与样条副本同时施加 XY 平移（米）和偏航（度）。
