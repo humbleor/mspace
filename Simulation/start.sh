@@ -15,7 +15,7 @@ Usage: bash Simulation/start.sh [full|small|short|hover|swarm|test|build] [optio
   hover  PX4/physics only. test  All simulation tests. build  PX4/plugin build.
 Options for flight modes (relative paths use the project root):
   --world-frame         Forest modes always use the shared world adapter (default).
-  --scene PATH          Forest scene JSON.
+  --scene PATH          Forest scene JSON with Fast-LIO2 source_trunks.
   --output PATH         Empty output directory; default generates a unique one.
   --speed NUMBER        Simulation speed factor (default 0.5).
   --duration SECONDS    Simulation-time limit (mode-dependent default).
@@ -30,7 +30,6 @@ Options for flight modes (relative paths use the project root):
   --collision-model ego|proxy  Default ego: use actual planner inflation parameter.
   --obstacle-radius METRES  Proxy mode obstacle sphere (default/minimum 0.2).
   --max-truth-gap SECONDS  Collision evidence sampling limit (default 0.05).
-  --forest-geometry PATH  Reuse a matching extracted geometry.json.
   --trunk-params PATH     Use an online TrunkMapper CSV for collision geometry.
   --trunk-z-offset M      Add to online trunk z to align LIO with the scene frame.
   --trunk-from-source     Online CSV is in the source bag world; apply the scene transform.
@@ -58,7 +57,7 @@ speed=.5; duration=""; output=""; waypoints=""; instance=20; gui=both; keep_open
 template_topic=/livox/lidar_192_168_2_181; template_window=(40 120)
 body_radius=.4; obstacle_radius=.2; max_truth_gap=.05
 collision_model=ego
-forest_geometry=""; tree_collision=1; keep_contact_open=0
+tree_collision=1; keep_contact_open=0
 trunk_params=""; trunk_z_offset=0; trunk_from_source=0; trunk_assume_local=0
 trunk_min_observations=2; dump_trunk_params=""
 swarm_args=()
@@ -89,7 +88,6 @@ while [[ $# -gt 0 ]]; do
     --collision-model) need_value "$@"; collision_model="$2"; shift 2 ;;
     --obstacle-radius) need_value "$@"; obstacle_radius="$2"; shift 2 ;;
     --max-truth-gap) need_value "$@"; max_truth_gap="$2"; shift 2 ;;
-    --forest-geometry) need_value "$@"; forest_geometry="$2"; shift 2 ;;
     --trunk-params) need_value "$@"; trunk_params="$2"; shift 2 ;;
     --trunk-z-offset) need_value "$@"; trunk_z_offset="$2"; shift 2 ;;
     --trunk-from-source) trunk_from_source=1; shift ;;
@@ -168,10 +166,9 @@ fi
 command=(python3 "$PROJECT_ROOT/Simulation/run.py" px4 run --stage "$stage" --output "$output"
          --duration "$duration" --speed "$speed" --instance "$instance" --gui "$gui")
 if [[ "$stage" == forest ]]; then command+=(--world-frame --scene "$scene" --template-bag "$bag" --template-topic "$template_topic" --template-window "${template_window[@]}" --collision-model "$collision_model" --body-radius "$body_radius" --obstacle-radius "$obstacle_radius" --max-truth-gap "$max_truth_gap" "${mission[@]}"); fi
-if [[ -n "$forest_geometry" ]]; then command+=(--forest-geometry "$forest_geometry"); fi
-if [[ -n "$trunk_params" ]]; then
-  command+=(--trunk-params "$trunk_params" --trunk-z-offset "$trunk_z_offset"
-            --trunk-min-observations "$trunk_min_observations")
+if [[ -n "$trunk_params" ]]; then command+=(--trunk-params "$trunk_params"); fi
+if [[ "$stage" == forest ]]; then
+  command+=(--trunk-z-offset "$trunk_z_offset" --trunk-min-observations "$trunk_min_observations")
 fi
 if [[ "$trunk_from_source" == 1 ]]; then command+=(--trunk-from-source); fi
 if [[ "$trunk_assume_local" == 1 ]]; then command+=(--trunk-assume-local-frame); fi
@@ -180,8 +177,12 @@ if [[ "$tree_collision" == 0 ]]; then command+=(--no-tree-collision); fi
 if [[ "$keep_contact_open" == 1 ]]; then command+=(--keep-contact-open); fi
 if [[ "$keep_open" == 1 && "$gui" != none ]]; then command+=(--keep-open); fi
 printf 'Project: %s\nMode: %s\nOutput: %s\n' "$PROJECT_ROOT" "$mode" "$output"
+if [[ "$dry_run" == 1 ]]; then
+  "${command[@]}" --dry-run
+  print_command "${command[@]}"
+  exit 0
+fi
 print_command "${command[@]}"
-if [[ "$dry_run" == 1 ]]; then exit 0; fi
 set +e
 runner_pid=""
 forward_stop() {

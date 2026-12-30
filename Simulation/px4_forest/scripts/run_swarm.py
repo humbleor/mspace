@@ -34,7 +34,8 @@ from forest_terrain import (
     terrain_visual_model,
     write_terrain_stl,
 )
-from fleet_startup import StartupStages, cached_geometry, open_windows, contact_message
+from fleet_startup import StartupStages, open_windows, contact_message
+from geometry_from_trunks import geometry_from_trunks
 from collision_evidence import ego_acceptance
 from contact_evidence import contact_records, contact_acceptance
 from mission_evidence import ordered_arrivals
@@ -184,7 +185,7 @@ def parser():
     ap.add_argument("--minimum-separation", type=float, default=1.2)
     ap.add_argument("--max-truth-gap", type=float, default=0.05)
     ap.add_argument("--render-threads", type=int, default=4)
-    ap.add_argument("--forest-geometry", type=Path)
+    ap.add_argument("--trunk-min-observations", type=int, default=2)
     ap.add_argument(
         "--no-tree-collision",
         action="store_true",
@@ -499,15 +500,13 @@ def main(argv=None):
             extrinsic_R = np.asarray(cfg["mapping"]["extrinsic_R"]).reshape(3, 3)
             all_goals = np.vstack([c.goals for c in aircraft]) if aircraft else None
             if not a.no_tree_collision:
-                with startup.stage("Load cached or extract forest geometry"):
-                    geometry, cache_info = cached_geometry(
-                        raw_local_map, ROOT / "artifacts/px4_forest/geometry_cache",
-                        previous_root=ROOT / "artifacts/px4_forest",
-                        explicit=a.forest_geometry,
+                with startup.stage("Load Fast-LIO2 trunks"):
+                    geometry = geometry_from_trunks(
+                        a.scene, None, raw_local_map, scene=scene,
+                        takeoff_height=a.map_height, min_observations=a.trunk_min_observations,
+                        ground_trunks=False,
                     )
-                    print("Forest geometry source: %s (%s)" % (
-                        cache_info["source"], cache_info.get("previous_path")
-                        or cache_info.get("cache_path") or cache_info.get("path")), flush=True)
+                    print("Fast-LIO2 trunk CSV: " + geometry["parameters"]["trunk_file"], flush=True)
                     terrain_dem = fit_terrain_dem(
                         raw_local_map,
                         bounds=terrain_roi(raw_local_map, geometry["colliders"], all_goals),
@@ -515,7 +514,6 @@ def main(argv=None):
                     if terrain_dem is not None:
                         geometry = ground_geometry(geometry, dem=terrain_dem)
                     write_json(out / "forest_geometry.json", geometry)
-                    write_json(out / "geometry_cache.json", cache_info)
             else:
                 terrain_dem = fit_terrain_dem(
                     raw_local_map, bounds=terrain_roi(raw_local_map, None, all_goals)

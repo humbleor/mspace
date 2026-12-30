@@ -14,7 +14,9 @@ Usage: bash Simulation/prepare_scene.sh --bag PATH [options]
   --window A B         Reference route interval from bag start, seconds (default: full bag or map-window).
   --lidar-topic TOPIC  Livox CustomMsg topic (optional; forwarded to audit and replay).
   --imu-topic TOPIC    IMU topic (optional; forwarded to audit and replay).
+  --trunk-min-observations N  Require a track with at least N observations (default 2).
   -h, --help           Show help without loading ROS.
+One Fast-LIO2 replay writes replay/forest_map.pcd and trunks.csv.
 Relative paths refer to the project root.
 Environment: ROS_SETUP, LIVOX_WORKSPACE.
 HELP
@@ -36,6 +38,7 @@ map_window=()
 route_window=()
 lidar_topic=""
 imu_topic=""
+trunk_min_observations=2
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --bag) need_values 1 "$@"; bag="$2"; shift 2 ;;
@@ -46,11 +49,13 @@ while [[ $# -gt 0 ]]; do
         --window) need_values 2 "$@"; route_window=("$2" "$3"); shift 3 ;;
         --lidar-topic) need_values 1 "$@"; lidar_topic="$2"; shift 2 ;;
         --imu-topic) need_values 1 "$@"; imu_topic="$2"; shift 2 ;;
+        --trunk-min-observations) need_values 1 "$@"; trunk_min_observations="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) usage; die "Unknown option: $1" ;;
     esac
 done
 [[ -n "$bag" ]] || { usage; die "Missing required --bag PATH"; }
+[[ "$trunk_min_observations" =~ ^[1-9][0-9]*$ ]] || die "--trunk-min-observations must be a positive integer"
 cd "$PROJECT_ROOT"
 bag="$(realpath -m -- "$bag")"
 output="$(realpath -m -- "${output:-artifacts/forest_lio/scene_$(date +%Y%m%d_%H%M%S)_$$}")"
@@ -113,15 +118,22 @@ run_step() {
 topic_args=()
 [[ -n "$lidar_topic" ]] && topic_args+=(--lidar-topic "$lidar_topic")
 [[ -n "$imu_topic" ]] && topic_args+=(--imu-topic "$imu_topic")
-replay_args=(--output "$output/replay" --rate "$rate" --capture-clouds)
+replay_args=(--output "$output/replay" --rate "$rate" --capture-clouds --trunk-dump "$output/trunks.csv")
 [[ -n "$duration" ]] && replay_args+=(--duration "$duration")
 [[ ${#map_window[@]} -eq 2 ]] && replay_args+=(--map-window "${map_window[@]}")
-scene_args=(--replay "$output/replay" --coverage "$output/coverage/coverage.npz" --bag-start "$bag_start" --output "$output/scene.json")
+scene_args=(--replay "$output/replay" --coverage "$output/coverage/coverage.npz" --bag-start "$bag_start" --source-trunks "$output/trunks.csv" --output "$output/scene.json")
+scene_args+=(--trunk-min-observations "$trunk_min_observations")
 [[ ${#route_window[@]} -eq 2 ]] && scene_args+=(--window "${route_window[@]}")
 
 run_step python3 "$PROJECT_ROOT/Simulation/run.py" audit "$bag" --output "$output/audit" "${topic_args[@]}"
 run_step python3 "$PROJECT_ROOT/Simulation/run.py" replay "$bag" "${replay_args[@]}" "${topic_args[@]}"
+# Fail before reconstructing coverage if the replay has no usable tracks.
+run_step python3 "$PROJECT_ROOT/Simulation/forest_lio/scripts/trunk_snapshot.py" \
+    "$output/trunks.csv" --trunk-min-observations "$trunk_min_observations"
 run_step python3 "$PROJECT_ROOT/Simulation/run.py" coverage "$output/replay/observations.bag" --output "$output/coverage"
 run_step python3 "$PROJECT_ROOT/Simulation/run.py" prepare-scene "${scene_args[@]}"
 printf '\nScene: %s/scene.json\nNext (run from project root):\n' "$output"
-printf 'bash Simulation/start.sh short --scene %q --template-bag %q\n' "$output/scene.json" "$bag"
+printf 'bash Simulation/start.sh short --scene %q --template-bag %q' "$output/scene.json" "$bag"
+[[ -z "$lidar_topic" ]] || printf ' --template-topic %q' "$lidar_topic"
+[[ "$trunk_min_observations" == 2 ]] || printf ' --trunk-min-observations %q' "$trunk_min_observations"
+printf '\n'

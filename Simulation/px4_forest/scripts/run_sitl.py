@@ -49,7 +49,11 @@ from forest_terrain import (
     terrain_visual_model,
     write_terrain_stl,
 )
-from fleet_startup import cached_geometry
+from geometry_from_trunks import (
+    geometry_from_snapshot,
+    load_scene_trunks,
+    validate_trunk_dump,
+)
 from contact_evidence import contact_records, contact_acceptance
 
 
@@ -91,6 +95,10 @@ def main():
     )
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--scene", type=Path)
+    ap.add_argument(
+        "--dry-run", action="store_true",
+        help="Validate arguments and forest trunk inputs without starting SITL",
+    )
     ap.add_argument(
         "--template-bag",
         type=Path,
@@ -138,14 +146,9 @@ def main():
         help="Maximum physical truth interval for collision acceptance",
     )
     ap.add_argument(
-        "--forest-geometry",
-        type=Path,
-        help="Pre-extracted geometry.json matching this local PCD hash",
-    )
-    ap.add_argument(
         "--trunk-params",
         type=Path,
-        help="Online TrunkMapper CSV snapshot used instead of offline PCD extraction",
+        help="Override the scene Fast-LIO2 TrunkMapper CSV",
     )
     ap.add_argument(
         "--trunk-z-offset",
@@ -177,7 +180,7 @@ def main():
     ap.add_argument(
         "--no-tree-collision",
         action="store_true",
-        help="Explicit legacy comparison: disable physical tree collision",
+        help="Diagnostic only: disable physical tree collision",
     )
     ap.add_argument(
         "--world-frame",
@@ -233,6 +236,18 @@ def main():
         ap.error("--obstacle-radius must enclose the 0.2 m sensor surfel support")
     if a.stage == "forest" and not a.scene:
         ap.error("forest requires --scene")
+    scene = {}
+    if a.stage == "forest":
+        try:
+            scene = json.loads(a.scene.read_text())
+            validate_trunk_dump(a.scene, scene, a.trunk_params, a.dump_trunk_params)
+            if not a.no_tree_collision:
+                snapshot = load_scene_trunks(
+                    a.scene, scene, a.trunk_params, a.trunk_min_observations,
+                    a.trunk_from_source, a.trunk_assume_local_frame,
+                )
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
     if a.world_frame and a.stage != "forest":
         ap.error("--world-frame requires the forest stage")
     if a.waypoints and a.stage != "forest":
@@ -248,6 +263,8 @@ def main():
         or not 0 <= a.instance < 254
     ):
         ap.error("Invalid limits")
+    if a.dry_run:
+        return
     if a.gui != "none" and not (
         os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
     ):
@@ -290,7 +307,6 @@ def main():
         raise ValueError("Build isolated PX4 and plant plugin first")
     for name in ("Log", "PCD", "ros_home"):
         (out / name).mkdir(parents=True, exist_ok=True)
-    scene = json.loads(a.scene.read_text()) if a.scene else {}
     world_R = np.asarray(scene.get("rotation_world_from_local", np.eye(3)))
     map_origin = np.asarray(scene.get("origin_world", [0, 0, 0]), dtype=float)
     if a.stage == "forest":
@@ -330,40 +346,13 @@ def main():
             },
         )
         local_map = to_local(read_pcd(scene["map"]), map_origin, world_R)
-        renderer = BVHRenderer(local_map, threads=4, surface_model=a.surface_model)
         if not a.no_tree_collision:
-            if a.forest_geometry and a.trunk_params:
-                raise ValueError("Use either --forest-geometry or --trunk-params")
-            if a.trunk_params:
-                from geometry_from_trunks import geometry_from_trunks
-
-                print(
-                    "Using online trunk parameters: " + str(a.trunk_params),
-                    flush=True,
-                )
-                geometry = geometry_from_trunks(
-                    a.scene,
-                    a.trunk_params,
-                    local_map,
-                    takeoff_height=a.takeoff_height,
-                    z_offset=a.trunk_z_offset,
-                    transform_from_source=a.trunk_from_source,
-                    assume_local_frame=a.trunk_assume_local_frame,
-                    min_observations=a.trunk_min_observations,
-                )
-            else:
-                runs_dir = ROOT / "artifacts/px4_forest"
-                geometry, cache_info = cached_geometry(
-                    local_map, runs_dir / "geometry_cache",
-                    previous_root=runs_dir, explicit=a.forest_geometry,
-                )
-                source_path = (cache_info.get("previous_path") or cache_info.get("cache_path")
-                               or cache_info.get("path"))
-                print(
-                    f"Forest geometry source: {cache_info['source']} ({source_path})",
-                    flush=True,
-                )
-                write_json(out / "geometry_cache.json", cache_info)
+            geometry = geometry_from_snapshot(
+                a.scene, scene, snapshot, local_map, a.takeoff_height, a.trunk_z_offset
+            )
+            a.trunk_params = snapshot.path
+            a.trunk_from_source = snapshot.transform_from_source
+            print(f"Fast-LIO2 trunk CSV: {a.trunk_params}", flush=True)
             terrain_dem = fit_terrain_dem(
                 local_map,
                 bounds=terrain_roi(local_map, geometry["colliders"], goals),
@@ -376,6 +365,7 @@ def main():
             terrain_dem = fit_terrain_dem(
                 local_map, bounds=terrain_roi(local_map, None, goals)
             )
+        renderer = BVHRenderer(local_map, threads=4, surface_model=a.surface_model)
         if terrain_dem is not None:
             terrain_stl = out / "forest_terrain.stl"
             tri_count = write_terrain_stl(terrain_dem, terrain_stl)
@@ -1600,7 +1590,8 @@ def main():
                 "limits": [
                     "PX4 software flight stack on computer; no physical flight controller.",
                     (
-                        "Gazebo Iris dynamics with fitted static trunk/coarse-branch shapes; unmodeled forest remains."
+                        "Gazebo Iris dynamics with static Fast-LIO2 trunk cylinders and any inferred ground extensions. "
+                        "Branches, foliage and undetected trunks have no physical collision shapes."
                         if tree_enabled
                         else "Physical forest collision explicitly disabled or not applicable."
                     ),

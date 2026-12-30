@@ -10,12 +10,17 @@ from common import write_json
 from renderer import read_pcd
 from coverage_map import CoverageMap
 from scene import local_frame, to_local, footprint_evidence
+from trunk_snapshot import load_trunk_snapshot
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--replay", type=Path, required=True)
     ap.add_argument("--coverage", type=Path, required=True)
+    ap.add_argument("--source-trunks", type=Path,
+                    help="Fast-LIO2 CSV in the same source frame as this replay's PCD")
+    ap.add_argument("--trunk-min-observations", type=int, default=2,
+                    help="Require at least one track with this many observations (default 2)")
     ap.add_argument("--window", type=float, nargs=2, default=[125, 155])
     ap.add_argument(
         "--bag-start",
@@ -31,6 +36,11 @@ def main():
         ap.error("Invalid route parameters")
     if args.output.exists():
         ap.error("Refusing to overwrite scene")
+    if args.source_trunks is not None:
+        try:
+            load_trunk_snapshot(args.source_trunks, args.trunk_min_observations)
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
     poses = np.loadtxt(args.replay / "replayed_lio.tum", ndmin=2)
     poses = poses[
         (poses[:, 0] >= args.bag_start + args.window[0])
@@ -65,6 +75,7 @@ def main():
         {
             "map": str((args.replay / "forest_map.pcd").resolve()),
             "coverage": str(args.coverage.resolve()),
+            **({"source_trunks": str(args.source_trunks.resolve())} if args.source_trunks else {}),
             "origin_world": p0,
             "rotation_world_from_local": R,
             "source_initial_pose": poses[0],

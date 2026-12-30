@@ -1,9 +1,4 @@
-"""Build Gazebo collision geometry from online TrunkMapper CSV snapshots.
-
-The online extractor writes one CSV row per tracked trunk in its LIO frame.
-This converter reuses the scene transform and map hash expected by run_sitl.py,
-so the output is interchangeable with forest_geometry.py for --forest-geometry.
-"""
+"""Convert Fast-LIO2 TrunkMapper snapshots into scene-local Gazebo cylinders."""
 
 import argparse
 import hashlib
@@ -14,91 +9,10 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from forest_geometry import geometry_model
 from forest_terrain import ground_geometry
 
-REQUIRED = (
-    "id",
-    "x",
-    "y",
-    "z_base",
-    "height",
-    "radius",
-    "axis_x",
-    "axis_y",
-    "axis_z",
-    "coverage",
-    "observations",
-)
-
-
-def _number(row, key):
-    try:
-        return float(row[key])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError("Invalid online trunk field %s: %r" % (key, row)) from exc
-
-
-def parse_trunks_text(text):
-    """Parse a TrunkWorker CSV snapshot; return (frame_id, stamp, trees)."""
-    frame = None
-    stamp = None
-    header = None
-    rows = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if line.startswith("#"):
-            if line.startswith("# frame_id="):
-                frame = line.split("=", 1)[1].strip()
-            elif line.startswith("# stamp="):
-                stamp = float(line.split("=", 1)[1])
-            continue
-        cells = [cell.strip() for cell in line.split(",")]
-        if header is None:
-            header = cells
-            missing = [key for key in REQUIRED if key not in header]
-            if missing:
-                raise ValueError("Online trunk CSV missing columns: " + str(missing))
-            continue
-        if len(cells) != len(header):
-            raise ValueError("Online trunk CSV row width mismatch: " + line)
-        rows.append(dict(zip(header, cells)))
-    if header is None:
-        raise ValueError("Online trunk CSV is empty")
-    trees = []
-    for row in rows:
-        values = {key: _number(row, key) for key in REQUIRED if key != "id"}
-        values["id"] = int(_number(row, "id"))
-        axis = np.array(
-            [values["axis_x"], values["axis_y"], values["axis_z"]], dtype=float
-        )
-        norm = float(np.linalg.norm(axis))
-        if not np.isfinite([*values.values()]).all() or norm < 1e-6:
-            raise ValueError("Non-finite or zero-axis online trunk row: " + str(row))
-        if values["radius"] <= 0 or values["height"] <= 0:
-            raise ValueError("Non-positive radius/height in online trunk row: " + str(row))
-        if values["observations"] < 1:
-            raise ValueError("Online trunk row has no observations: " + str(row))
-        axis /= norm
-        a = np.array([values["x"], values["y"], values["z_base"]], dtype=float)
-        trees.append(
-            {
-                "id": values["id"],
-                "a": a,
-                "b": a + values["height"] * axis,
-                "radius": values["radius"],
-                "axis": axis,
-                "coverage": values["coverage"],
-                "observations": values["observations"],
-            }
-        )
-    return frame, stamp, trees
-
-
-def parse_trunks(path):
-    return parse_trunks_text(Path(path).read_text())
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "forest_lio/scripts"))
+from trunk_snapshot import load_trunk_snapshot, parse_trunks, parse_trunks_text
 
 
 def transform_trees_to_local(trees, scene, takeoff_height):
@@ -106,6 +20,7 @@ def transform_trees_to_local(trees, scene, takeoff_height):
     origin = np.asarray(scene["origin_world"], dtype=float)
     origin[2] -= takeoff_height
     rotation = np.asarray(scene["rotation_world_from_local"], dtype=float)
+    trees = [tree.copy() for tree in trees]
     for tree in trees:
         tree["a"] = (np.asarray(tree["a"], dtype=float) - origin) @ rotation
         tree["b"] = (np.asarray(tree["b"], dtype=float) - origin) @ rotation
@@ -131,9 +46,6 @@ def colliders_from_trunks(trees, z_offset=0.0):
                 "radius": float(tree["radius"]),
                 "coverage": float(tree["coverage"]),
                 "observations": int(tree["observations"]),
-                # The online extractor does not report a fit residual; keep a
-                # neutral value so existing diagnostics still run.
-                "fit_median_error_m": 0.0,
                 "ground_extension_m": 0.0,
             }
         )
@@ -158,8 +70,6 @@ def build_geometry(trees, local_map, source_trunks, frame_id=None, z_offset=0.0)
             "z_offset_m": z_offset,
         },
         "colliders": colliders,
-        "rejected_trunk_candidates": [],
-        "candidate_diagnostics": {},
         "counts": {
             "trunk": len(colliders),
             "stem": 0,
@@ -177,15 +87,11 @@ def build_geometry(trees, local_map, source_trunks, frame_id=None, z_offset=0.0)
             "they must match the scene local frame before use.",
             "Only observed trunk segments are modeled; occluded or missed trunks and branches are unmodeled.",
             "Online coverage and observation counts are evidence, not verified unseen surface.",
-            "The online extractor does not report fit residuals; fit_median_error_m is not meaningful.",
         ],
     }
 
 
 def _local_map_from_scene(scene, takeoff_height):
-    sys.path.insert(
-        0, str(Path(__file__).resolve().parents[2] / "forest_lio/scripts")
-    )
     from renderer import read_pcd
     from scene import to_local
 
@@ -198,20 +104,61 @@ def _local_map_from_scene(scene, takeoff_height):
     )
 
 
-def validate_trunk_frame(frame_id, transform_from_source, assume_local_frame):
-    if frame_id is None:
-        raise ValueError("Online trunk CSV is missing the '# frame_id=' header")
-    if frame_id == "world" and not transform_from_source and not assume_local_frame:
-        raise ValueError(
-            "Online trunk CSV frame_id is 'world'; pass --transform-from-source "
-            "for a source-bag world or --assume-local-frame if it is already scene-local"
-        )
+def scene_trunk_path(scene_path, scene):
+    value = scene.get("source_trunks")
+    if isinstance(value, str) and value.strip():
+        return (Path(scene_path).parent / value).resolve()
+    return None
 
 
-def filter_trunks(trees, min_observations):
-    if min_observations < 1:
-        raise ValueError("min_observations must be at least 1")
-    return [tree for tree in trees if tree["observations"] >= min_observations]
+def validate_trunk_dump(scene_path, scene, trunks_path, dump_path):
+    """Protect both inputs even when tree collision is disabled or overridden."""
+    if dump_path is None:
+        return
+    dump = Path(dump_path).resolve()
+    # TrunkWorker truncates this sibling before renaming it over the dump.
+    outputs = (dump, Path(str(dump) + ".tmp").resolve())
+    for source in (scene_trunk_path(scene_path, scene), trunks_path):
+        if source is None:
+            continue
+        source = Path(source).resolve()
+        for output in outputs:
+            if output == source or (output.exists() and source.exists() and output.samefile(source)):
+                raise ValueError(f"--dump-trunk-params would overwrite input trunk CSV: {source}")
+
+
+def load_scene_trunks(scene_path, scene, trunks_path, min_observations,
+                      transform_from_source, assume_local_frame):
+    if trunks_path is None:
+        if assume_local_frame:
+            raise ValueError("Scene source_trunks must use the source bag frame")
+        trunks_path = scene_trunk_path(scene_path, scene)
+        if trunks_path is None:
+            raise ValueError(f"Missing source_trunks in {scene_path}. Run bash Simulation/prepare_scene.sh with the source bag.")
+        transform_from_source = True
+    return load_trunk_snapshot(
+        trunks_path, min_observations, transform_from_source=transform_from_source,
+        assume_local_frame=assume_local_frame,
+    )
+
+
+def geometry_from_snapshot(scene_path, scene, snapshot, local_map, takeoff_height, z_offset):
+    """Use the validated snapshot without rereading a potentially changing CSV."""
+    trees = snapshot.trees
+    if snapshot.transform_from_source:
+        trees = transform_trees_to_local(trees, scene, takeoff_height)
+    geometry = build_geometry(
+        trees, local_map, snapshot.path, frame_id=snapshot.frame_id, z_offset=z_offset
+    )
+    geometry["parameters"].update(
+        min_observations=snapshot.min_observations,
+        transform_from_source=snapshot.transform_from_source,
+        takeoff_height_m=takeoff_height,
+        snapshot_stamp=snapshot.stamp,
+        source_tracks=snapshot.source_tracks,
+    )
+    geometry["scene"] = str(Path(scene_path).resolve())
+    return geometry
 
 
 def geometry_from_trunks(
@@ -225,25 +172,21 @@ def geometry_from_trunks(
     min_observations=2,
     ground_trunks=True,
     max_ground_extension=2.2,
+    scene=None,
+    dump_path=None,
 ):
-    scene = json.loads(Path(scene_path).read_text())
+    if scene is None:
+        scene = json.loads(Path(scene_path).read_text())
+    validate_trunk_dump(scene_path, scene, trunks_path, dump_path)
+    snapshot = load_scene_trunks(
+        scene_path, scene, trunks_path, min_observations, transform_from_source,
+        assume_local_frame,
+    )
     if local_map is None:
         local_map = _local_map_from_scene(scene, takeoff_height)
-    frame_id, _, trees = parse_trunks(trunks_path)
-    validate_trunk_frame(frame_id, transform_from_source, assume_local_frame)
-    trees = filter_trunks(trees, min_observations)
-    if not trees:
-        raise ValueError(
-            "Online trunk file contains no trunks at observations >= %d"
-            % min_observations
-        )
-    if transform_from_source:
-        trees = transform_trees_to_local(trees, scene, takeoff_height)
-    geometry = build_geometry(
-        trees, local_map, trunks_path, frame_id=frame_id, z_offset=z_offset
+    geometry = geometry_from_snapshot(
+        scene_path, scene, snapshot, local_map, takeoff_height, z_offset
     )
-    geometry["parameters"]["min_observations"] = min_observations
-    geometry["scene"] = str(Path(scene_path).resolve())
     if ground_trunks:
         geometry = ground_geometry(
             geometry, local_map=local_map, max_extension=max_ground_extension
@@ -309,6 +252,8 @@ def main():
     )
     args.output.mkdir(parents=True)
     (args.output / "geometry.json").write_text(json.dumps(geometry, indent=2) + "\n")
+    from forest_geometry import geometry_model
+
     root = ET.Element("sdf", version="1.6")
     root.append(geometry_model(geometry))
     ET.ElementTree(root).write(args.output / "forest_collisions.sdf", encoding="unicode")

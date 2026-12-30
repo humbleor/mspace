@@ -86,11 +86,20 @@ bash Simulation/prepare_scene.sh --bag "$BAG" --output "$DATA"
 | `--map-window A B` | 仅积累 bag 起点后 `A～B` 秒的地图与观测（默认整段回放） |
 | `--window A B` | 从 bag 起点后 `A～B` 秒的估计轨迹提取场景坐标系和参考目标（默认跟随 `--map-window` 或整段 bag） |
 | `--lidar-topic` / `--imu-topic` | 指定非默认雷达或 IMU 话题（如 `/uav1/livox/lidar_192_168_2_174`） |
+| `--trunk-min-observations N` | 生成场景前检查至少一个树干 ID 有 N 批观测（默认 2），打印的启动命令沿用该阈值 |
 | `--rate NUMBER` | 回放倍速（默认 `0.5`） |
 
 完成后打印 `scene.json` 路径和短程启动命令，不自动启动飞行。
 
-场景文件引用生成的地图和覆盖文件，移动数据时需同步核对路径。换 bag 还需核对话题与坐标；PX4 传感器模板默认取模板 bag 的 `/livox/lidar_192_168_2_181` 话题和 40～120 秒窗口，其他话题后缀用 `--template-topic` 指定，并可用 `--template-window START END` 改窗口（真实飞行常见 `/uav1/livox/lidar_192_168_2_174`）。详细工具用法见 [森林数据与 LIO 说明](forest_lio/README.md)。
+场景文件引用生成的地图、覆盖文件和树干 CSV，移动数据时需同步核对路径。换 bag 还需核对话题与坐标；PX4 传感器模板默认取模板 bag 的 `/livox/lidar_192_168_2_181` 话题和 40～120 秒窗口，其他话题后缀用 `--template-topic` 指定，并可用 `--template-window START END` 改窗口（真实飞行常见 `/uav1/livox/lidar_192_168_2_174`）。详细工具用法见 [森林数据与 LIO 说明](forest_lio/README.md)。
+
+### 树干模型来源
+
+`prepare_scene.sh` 只回放一次原始雷达和 IMU。回放程序用 Fast-LIO2 配准点云累积 `$DATA/replay/forest_map.pcd`，同时由 Fast-LIO2 的 `TrunkMapper` 更新 `$DATA/trunks.csv`。脚本把 CSV 路径写入 `$DATA/scene.json` 的 `source_trunks`。`--map-window` 只限制点云和覆盖数据的积累区间，树干跟踪覆盖整个回放区间。
+
+单机、多机和 `python3 Simulation/run.py forest-geometry` 都从 Fast-LIO2 CSV 构建圆柱。启动仿真时复用这批文件，只从模板 bag 读取扫描模式。缺少树干文件时请用原 bag 重新准备场景。坐标变换、接地延伸和观测阈值见[树干模型说明](px4_forest/docs/trunk_extraction.md)。
+
+只有表头或没有 ID 达到阈值时，场景准备会停止，保留回放数据。需要纳入单次观测时，可在准备场景和后续启动或导出时都传入 `--trunk-min-observations 1`。该阈值不会写入 `scene.json`。单机 `--dry-run` 会按本次启动参数校验快照和在线导出路径。
 
 ## 4. 启动仿真
 
@@ -105,19 +114,17 @@ bash Simulation/start.sh small --scene "$SCENE" --template-bag "$BAG" # 6 点网
 bash Simulation/start.sh full  --scene "$SCENE" --template-bag "$BAG" # 16 点网格，600 秒
 ```
 
-指定自定义雷达话题并复用已提取树干几何（这些输入不随仓库提供）：
+使用自定义雷达话题启动已有场景：
 
 ```bash
 cd ~/workspace/mspace
 SCENE="artifacts/forest_lio/<你的场景目录>/scene.json"
 BAG="$HOME/data/<你的模板>.bag"
-GEOMETRY="artifacts/forest_lio/<你的场景目录>/online_geometry/geometry.json"
 
 bash Simulation/start.sh full \
   --scene "$SCENE" \
   --template-bag "$BAG" \
   --template-topic /uav1/livox/lidar_192_168_2_174 \
-  --forest-geometry "$GEOMETRY" \
   --speed 0.5
 ```
 
